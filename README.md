@@ -1,0 +1,250 @@
+# KalshiSDK.jl
+
+A Julia client for the trading and market data API of [Kalshi](https://kalshi.com),
+built on the architecture of [Alpaca.jl](https://github.com/varnerlab/alpaca-markets-sdk):
+a client object, one model type per endpoint under a type hierarchy, `api(client, model)`
+returning a `DataFrame`, trading verbs, and a websocket stream.
+
+Documentation: see `docs/` — build it with the instructions at the bottom of this file.
+
+## Install
+
+```julia
+using Pkg
+Pkg.add(url = "https://github.com/viv-xy/kalshi-sdk-v.git")
+```
+
+Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs the
+requests.
+
+## Credentials
+
+Kalshi issues a key identifier and a private key, and signs every request —
+nothing secret travels in a URL. Generate a key pair in your Kalshi account
+settings, keep the private key **outside** this repository, and name its path in
+the configuration file:
+
+```bash
+cp conf/Configuration-template.toml conf/Configuration.toml
+```
+
+```toml
+[Credentials]
+base_url = "https://external-api.demo.kalshi.co"
+key_id = "your-key-id"
+private_key_path = "~/.kalshi/demo_private_key.pem"
+```
+
+Both `conf/Configuration.toml` and `*.pem` are in `.gitignore`. An ignore rule
+only covers the file it names, though, and a credential leaks just as well
+through a log excerpt pasted into a doc or a fixture built from a real request.
+Install the pre-commit guard once per clone to check staged *content* too:
+
+```bash
+scripts/check-staged-credentials.sh --install
+```
+
+It refuses any commit carrying a value from your `conf/Configuration.toml`, a
+PEM private key block under any filename, or a credential shaped line whose
+value is not a placeholder. It reads the live values at run time and stores
+none, and git hooks are per-clone, which is why each clone installs it.
+
+Develop against the demo exchange. Keys are environment specific: a demo key is
+rejected by production, so moving hosts means changing `key_id` and
+`private_key_path` at the same time as `base_url`.
+
+## Three steps
+
+```julia
+using KalshiSDK
+
+client = load_client();
+
+book = api(client, MyKalshiGetMarketOrderbookEndpointModel(
+    ticker = "KXBTCD-26DEC31-T100000", depth = 10));
+
+best_bid = maximum(book[book.side .== "yes", :price]);
+best_ask = 1.0 - maximum(book[book.side .== "no", :price]);
+```
+
+`url(client, model)` gives the request URL on its own, which is what you look at
+when a call fails: a failure is almost always either the wrong URL or a rejected
+signature, and the URL tells you which.
+
+## The type hierarchy
+
+```
+AbstractKalshiEndpointModel
+├── AbstractKalshiExchangeEndpointModel      status, schedule, fees
+├── AbstractKalshiMarketDataEndpointModel    public data
+│   ├── AbstractKalshiMarketEndpointModel        markets, books, trades, candles
+│   ├── AbstractKalshiEventEndpointModel         events, series, forecasts
+│   └── AbstractKalshiHistoricalEndpointModel    the settled archive
+├── AbstractKalshiPortfolioEndpointModel     balance, positions, fills
+└── AbstractKalshiTradingEndpointModel       orders
+```
+
+Dispatch on a branch to cover a whole domain:
+
+```julia
+logged(client, model::AbstractKalshiMarketDataEndpointModel) =
+    (@info "reading" url = url(client, model); api(client, model));
+```
+
+The split that matters is between `AbstractKalshiMarketDataEndpointModel` and
+`AbstractKalshiTradingEndpointModel`. Nothing under the first can change your
+account; the seven write endpoints under the second are the only calls in the
+package that can spend money.
+
+Order models sit on their own root, `AbstractKalshiOrderModel`, because an order
+is a payload rather than an endpoint.
+
+## Pagination
+
+`api` follows the cursor and merges the pages, so the whole trade tape is one
+call:
+
+```julia
+tape = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000));
+```
+
+`max_pages` caps a long download, and the table carries the cursor to resume
+from in `metadata(table, "next_cursor", nothing)`.
+
+## Handlers
+
+`api(client, model)` returns the table that fits the endpoint; `_default_handler`
+has one method per endpoint type. Pass `handler` for a different shape — the
+parsed response is one line away:
+
+```julia
+payload = api(client, model; handler = (T, body) -> JSON.parse(body));
+```
+
+Two conventions hold everywhere:
+
+**Every price column is in dollars.** Kalshi reports a price either as integer
+cents (`yes_bid = 42`) or as a decimal dollar string (`yes_bid_dollars = "0.4200"`)
+depending on the endpoint. The handlers read whichever came and always return
+dollars.
+
+**A field that is absent becomes `missing`, not an error.** These recorders run
+unattended for months, and a schema change should cost one column rather than a
+night of data. The consequence: a handler reading a field name the API does not
+use gives a column of `missing` rather than a failure, so if a column is empty
+where you expected values, get the parsed payload and compare the keys.
+
+## Trading
+
+```julia
+order = submit(client, MyKalshiLimitOrderModel(ticker = ticker,
+    action = "buy", side = "yes", count = 1.0, price = 0.05));
+
+order = decrease(client, order; reduce_by = 1.0);
+order = cancel(client, order);
+```
+
+Prices are in dollars here too — `0.42`, not `42` — and the constructor rejects
+anything outside the open interval from zero to one, which catches a price given
+in cents. A count is a `Float64`, since Kalshi supports fractional contracts down
+to `0.01`. `submit`, `amend`, `decrease`, `cancel`, and `cancelall` are the five
+verbs; a read-only API key cannot drive any of them.
+
+**The order endpoint quotes every market from the YES side.** You say
+`action = "buy", side = "no"`; the wire says `side = "ask"` at one minus your
+price, because selling YES and buying NO are the same trade. The package
+translates in one place, and the returned order reports both readings —
+`outcome_side` for the contract you hold, `book_side` for where it sits on the
+YES book, and `price` restated back into the contract you asked for. One
+consequence to internalise: buying NO at `0.58` and selling YES at `0.42` are
+indistinguishable to the exchange.
+
+## Streaming
+
+The REST endpoints read the order book as it stands now. Kalshi serves a
+market's price history long after it settles and the book only in the present, so
+a book that was not recorded at the time cannot be recovered. The stream is how
+you record it.
+
+```julia
+stream = connect_market_stream(client;
+    channels = ["orderbook_delta", "trade"], market_tickers = [ticker]);
+
+on_orderbook_snapshot(stream, event -> write_snapshot(event));
+on_orderbook_delta(stream, event -> write_delta(event));
+on_sequence_gap(stream, gap -> write_gap(gap));
+
+start!(stream);
+wait(stream);
+```
+
+Every message carries a `seq` counting the messages of one subscription. A gap
+means the local book is wrong from that point on, silently, because each later
+delta assumes a state you no longer have. The stream detects it, hands you a
+`KalshiSequenceError`, and requests a fresh snapshot. **Register
+`on_sequence_gap` on anything that records** — the span between the gap and the
+snapshot is a hole in your data, and writing it down is what makes the dataset
+honest.
+
+`update_interval_ms = 0` sends every change; `100` or `1000` conflates. Across
+hundreds of markets, conflate.
+
+## Conventions
+
+- Private helpers come first in every file and their names begin with `_`.
+- Functions that mutate an argument end in `!`.
+- Models are named `MyKalshi<OperationId>EndpointModel`, where `<OperationId>` is from Kalshi's own OpenAPI specification, so `GetMarkets` → `MyKalshiGetMarketsEndpointModel`.
+
+## Layout
+
+```
+src/
+  KalshiSDK.jl   the module: imports, includes, exports
+  Types.jl       the client, the errors, the hierarchy, the models
+  Utility.jl     load_client, the page merge, the shared parsers
+  Factory.jl     the url(...) methods
+  Handler.jl     the response handlers
+  Network.jl     api(...), the signing, the HTTP calls
+  Trading.jl     submit, amend, decrease, cancel, cancelall
+  Streaming.jl   the websocket stream
+docs/            the Documenter site
+scripts/
+  smoke.jl             a twelve rung diagnostic ladder
+  capture_fixtures.jl  saves one real response per endpoint
+test/
+  runtests.jl    offline; no network calls
+  fixtures.jl    runs the handlers against captured responses
+```
+
+## Tests
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+```
+
+Offline: no credentials, no network. It builds all 43 models from their required
+fields and checks each URL, exercises the hierarchy and the traits, and runs
+every handler against fixture responses in both the cents and the dollars shape.
+
+Then, with credentials in place:
+
+```bash
+julia --project=. scripts/smoke.jl             # rungs 1-6 make no network calls
+julia --project=. scripts/capture_fixtures.jl  # writes test/fixtures/
+julia --project=. -e 'using Pkg; Pkg.test()'   # now includes the fixture tests
+```
+
+Capturing fixtures is worth doing early and repeating. Each capture pins the
+API's actual shape, the suite then checks the handlers against it, and a diff in
+`test/fixtures/` is the earliest warning that Kalshi changed something.
+
+## Documentation
+
+```bash
+julia --project=docs -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+julia --project=docs docs/make.jl
+```
+
+The result lands in `docs/build/`. `.github/workflows/Docs.yml` builds and
+deploys it on every push to `main`; the repository and canonical URL are set at
+the top of `docs/make.jl` and need changing together if the package moves.

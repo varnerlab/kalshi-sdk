@@ -1,0 +1,824 @@
+# =============================================================================
+# KalshiSDK | the functions that process the responses
+# =============================================================================
+# A handler receives the type of the endpoint model and the body of one page as
+# a String, and returns whatever shape the caller wants.
+#
+# `_default_handler` is a generic function with one method per endpoint type, so
+# `api(client, model)` with no handler keyword returns the table that fits that
+# endpoint. Dispatch rather than a lookup table means a new endpoint gets its
+# handler by adding a method, and an endpoint with no method of its own falls
+# back to the generic table.
+#
+# Two conventions hold across every handler here, and both come from these
+# recorders being meant to run unattended for months:
+#
+#   1. Every price column is in dollars. Kalshi reports a price either as an
+#      integer number of cents or as a decimal string of dollars, depending on
+#      the endpoint; _dollars_from reads whichever came and returns dollars.
+#   2. A field that is absent becomes `missing`, not an error, because a
+#      response that gains or loses a field should cost you one column rather
+#      than a night of recording.
+#
+# The second convention has a consequence worth stating plainly: a handler
+# reading a field name the API does not use produces a column of `missing`
+# rather than a failure. If a column is empty where you expected values, call
+# `api` with `handler = (T, body) -> JSON.parse(body)` and compare the keys.
+# =============================================================================
+# --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
+"""
+    _markets_dataframe(records::Array{Any,1}) -> DataFrame
+
+Build the market table. The `markets` endpoint and the single market endpoints
+return the same record, so both handlers share this, and a market has the same
+columns whether it came from the live exchange or from the historical archive.
+"""
+function _markets_dataframe(records::Array{Any,1})::DataFrame
+
+    # initialize: one array for each column of the table -
+    tickers = Array{Union{Missing,String},1}();
+    event_tickers = Array{Union{Missing,String},1}();
+    titles = Array{Union{Missing,String},1}();
+    statuses = Array{Union{Missing,String},1}();
+    yes_bids = Array{Union{Missing,Float64},1}();
+    yes_asks = Array{Union{Missing,Float64},1}();
+    last_prices = Array{Union{Missing,Float64},1}();
+    volumes = Array{Union{Missing,Float64},1}();
+    open_interests = Array{Union{Missing,Float64},1}();
+    open_times = Array{Union{Missing,DateTime},1}();
+    close_times = Array{Union{Missing,DateTime},1}();
+
+    # visit the markets one at a time -
+    for market ∈ records
+
+        if (isa(market, Dict) == false)
+            continue;
+        end
+
+        push!(tickers, _as_string(_field(market, "ticker")));
+        push!(event_tickers, _as_string(_field(market, "event_ticker")));
+        push!(titles, _as_string(_field(market, "title")));
+        push!(statuses, _as_string(_field(market, "status")));
+        push!(yes_bids, _dollars_from(market, "yes_bid", "yes_bid_dollars"));
+        push!(yes_asks, _dollars_from(market, "yes_ask", "yes_ask_dollars"));
+        push!(last_prices, _dollars_from(market, "last_price", "last_price_dollars"));
+        push!(volumes, _count_from(market, "volume", "volume_fp"));
+        push!(open_interests, _count_from(market, "open_interest", "open_interest_fp"));
+        push!(open_times, _as_datetime(_field(market, "open_time")));
+        push!(close_times, _as_datetime(_field(market, "close_time")));
+    end
+
+    # put the columns into a table, and return it -
+    return DataFrame(ticker = tickers, event_ticker = event_tickers, title = titles,
+        status = statuses, yes_bid = yes_bids, yes_ask = yes_asks, last_price = last_prices,
+        volume = volumes, open_interest = open_interests, open_time = open_times,
+        close_time = close_times);
+end
+
+"""
+    _orders_dataframe(records::Array{Any,1}) -> DataFrame
+
+Build the order table. The live and the archived order endpoints return the same
+record, so they share this.
+
+Each record is parsed by [`_order_from`](@ref), the same function the trading
+verbs use, so the response schema is written down in exactly one place and a
+column here means what the matching field of an [`Order`](@ref) means.
+"""
+function _orders_dataframe(records::Array{Any,1})::DataFrame
+
+    orders = Order[];
+    for record ∈ records
+        if (isa(record, Dict) == true)
+            push!(orders, _order_from(record));
+        end
+    end
+
+    return DataFrame(
+        order_id = Union{Missing,String}[o.order_id for o ∈ orders],
+        client_order_id = Union{Missing,String}[o.client_order_id for o ∈ orders],
+        ticker = Union{Missing,String}[o.ticker for o ∈ orders],
+        outcome_side = Union{Missing,String}[o.outcome_side for o ∈ orders],
+        book_side = Union{Missing,String}[o.book_side for o ∈ orders],
+        order_type = Union{Missing,String}[o.order_type for o ∈ orders],
+        status = Union{Missing,String}[o.status for o ∈ orders],
+        initial_count = Union{Missing,Float64}[o.initial_count for o ∈ orders],
+        fill_count = Union{Missing,Float64}[o.fill_count for o ∈ orders],
+        remaining_count = Union{Missing,Float64}[o.remaining_count for o ∈ orders],
+        yes_price = Union{Missing,Float64}[o.yes_price for o ∈ orders],
+        no_price = Union{Missing,Float64}[o.no_price for o ∈ orders],
+        price = Union{Missing,Float64}[o.price for o ∈ orders],
+        taker_fill_cost = Union{Missing,Float64}[o.taker_fill_cost for o ∈ orders],
+        maker_fill_cost = Union{Missing,Float64}[o.maker_fill_cost for o ∈ orders],
+        taker_fees = Union{Missing,Float64}[o.taker_fees for o ∈ orders],
+        maker_fees = Union{Missing,Float64}[o.maker_fees for o ∈ orders],
+        created_time = Union{Missing,DateTime}[o.created_time for o ∈ orders],
+        last_update_time = Union{Missing,DateTime}[o.last_update_time for o ∈ orders],
+        expiration_time = Union{Missing,DateTime}[o.expiration_time for o ∈ orders],
+    );
+end
+
+# --- the default handler: one method per endpoint type, so api(client, model)
+# returns the table that fits the endpoint without a handler keyword ---
+
+# the fallback. An endpoint with no method of its own gets the generic table -
+function _default_handler(model::Type{T}, response::String) where T <: AbstractKalshiEndpointModel
+    return process_generic_response_dataframe(model, response);
+end
+
+# order books -
+_default_handler(m::Type{MyKalshiGetMarketOrderbookEndpointModel}, r::String) =
+    process_orderbook_response_dataframe(m, r);
+
+# the trade tape -
+_default_handler(m::Type{MyKalshiGetTradesEndpointModel}, r::String) =
+    process_trades_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetTradesHistoricalEndpointModel}, r::String) =
+    process_trades_response_dataframe(m, r);
+
+# candlesticks -
+_default_handler(m::Type{MyKalshiGetMarketCandlesticksEndpointModel}, r::String) =
+    process_candlesticks_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiBatchGetMarketCandlesticksEndpointModel}, r::String) =
+    process_candlesticks_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetMarketCandlesticksHistoricalEndpointModel}, r::String) =
+    process_candlesticks_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetMarketCandlesticksByEventEndpointModel}, r::String) =
+    process_candlesticks_response_dataframe(m, r);
+
+# markets -
+_default_handler(m::Type{MyKalshiGetMarketsEndpointModel}, r::String) =
+    process_markets_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetHistoricalMarketsEndpointModel}, r::String) =
+    process_markets_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetMarketEndpointModel}, r::String) =
+    process_market_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetHistoricalMarketEndpointModel}, r::String) =
+    process_market_response_dataframe(m, r);
+
+# events and series -
+_default_handler(m::Type{MyKalshiGetEventsEndpointModel}, r::String) =
+    process_events_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetSeriesListEndpointModel}, r::String) =
+    process_series_response_dataframe(m, r);
+
+# the portfolio -
+_default_handler(m::Type{MyKalshiGetBalanceEndpointModel}, r::String) =
+    process_balance_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetPositionsEndpointModel}, r::String) =
+    process_positions_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetHistoricalPositionsEndpointModel}, r::String) =
+    process_positions_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetFillsEndpointModel}, r::String) =
+    process_fills_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetFillsHistoricalEndpointModel}, r::String) =
+    process_fills_response_dataframe(m, r);
+
+# orders -
+_default_handler(m::Type{MyKalshiGetOrdersEndpointModel}, r::String) =
+    process_orders_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetOrderEndpointModel}, r::String) =
+    process_orders_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetHistoricalOrdersEndpointModel}, r::String) =
+    process_orders_response_dataframe(m, r);
+
+# --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
+
+# --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
+"""
+    process_orderbook_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the `markets/{ticker}/orderbook` endpoint.
+
+Kalshi keeps two ladders of resting **buy** orders, one for YES and one for NO,
+and publishes no asks: an offer to sell YES at a price is the same thing as a
+bid to buy NO at one dollar minus that price. This handler returns the two
+ladders stacked into one long table, which is the shape that `groupby` and a
+join read most easily.
+
+The best YES bid is therefore `maximum(price)` over the YES rows, and the best
+YES ask is `1 - maximum(price)` over the NO rows.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per price level. The columns are:
+    - `side::String`: `"yes"` or `"no"`, which ladder the level sits on.
+    - `price::Float64`: the price of the level, in dollars between `0.0` and `1.0`.
+    - `count::Float64`: the number of contracts resting at that price.
+
+  The table is empty when the market has no resting orders, which is normal for
+  a market that has not opened.
+
+### Example
+```julia
+book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = ticker));
+
+best_bid = maximum(book[book.side .== "yes", :price]);
+best_ask = 1.0 - maximum(book[book.side .== "no", :price]);
+```
+"""
+function process_orderbook_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    # initialize: one array for each column of the table -
+    sides = Array{String,1}();
+    prices = Array{Float64,1}();
+    counts = Array{Float64,1}();
+
+    # parse the response. The ladders sit under the "orderbook" key -
+    response_dict = JSON.parse(response);
+    orderbook = _nested(response_dict, "orderbook");
+
+    # Kalshi spells each ladder two ways: "yes" holds [cents, count] pairs, and
+    # "yes_dollars_fp" holds [dollars, count] pairs as decimal strings. We read
+    # whichever the response carries, and report dollars either way -
+    for (side, cents_key, dollars_key) ∈ [("yes", "yes", "yes_dollars_fp"),
+                                          ("no", "no", "no_dollars_fp")]
+
+        in_dollars = haskey(orderbook, dollars_key);
+        levels = in_dollars == true ? _field(orderbook, dollars_key, nothing) :
+                                      _field(orderbook, cents_key, nothing);
+
+        if (isnothing(levels) == true || ismissing(levels) == true ||
+            isa(levels, AbstractArray) == false)
+            continue;
+        end
+
+        for level ∈ levels
+
+            # each level is a two element array: the price, then the resting size -
+            if (isa(level, AbstractArray) == false || length(level) < 2)
+                continue;
+            end
+
+            price = _as_float(level[1]);
+            count = _as_float(level[2]);
+            if (ismissing(price) == true || ismissing(count) == true)
+                continue;
+            end
+
+            push!(sides, side);
+            push!(prices, in_dollars == true ? price : price / 100.0);
+            push!(counts, count);
+        end
+    end
+
+    return DataFrame(side = sides, price = prices, count = counts);
+end
+
+"""
+    process_trades_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of `markets/trades`, or of `historical/trades`, which
+returns the same records.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per trade, in the order of the response. The columns are
+  `trade_id`, `ticker`, `created_time`, `yes_price`, `no_price`, `count`,
+  `taker_side`, and `is_block_trade`. The two price columns are in dollars, and
+  `taker_side` names the side that crossed the spread.
+"""
+function process_trades_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    trade_ids = Array{Union{Missing,String},1}();
+    tickers = Array{Union{Missing,String},1}();
+    created_times = Array{Union{Missing,DateTime},1}();
+    yes_prices = Array{Union{Missing,Float64},1}();
+    no_prices = Array{Union{Missing,Float64},1}();
+    counts = Array{Union{Missing,Float64},1}();
+    taker_sides = Array{Union{Missing,String},1}();
+    block_flags = Array{Union{Missing,Bool},1}();
+
+    response_dict = JSON.parse(response);
+    for trade ∈ _records(response_dict, "trades")
+
+        if (isa(trade, Dict) == false)
+            continue;
+        end
+
+        push!(trade_ids, _as_string(_field(trade, "trade_id")));
+        push!(tickers, _as_string(_field(trade, "ticker")));
+        push!(created_times, _as_datetime(_field(trade, "created_time")));
+        push!(yes_prices, _dollars_from(trade, "yes_price", "yes_price_dollars"));
+        push!(no_prices, _dollars_from(trade, "no_price", "no_price_dollars"));
+        push!(counts, _count_from(trade, "count", "count_fp"));
+        push!(taker_sides, _as_string(_field(trade, "taker_side")));
+        push!(block_flags, _as_bool(_field(trade, "is_block_trade")));
+    end
+
+    return DataFrame(trade_id = trade_ids, ticker = tickers, created_time = created_times,
+        yes_price = yes_prices, no_price = no_prices, count = counts,
+        taker_side = taker_sides, is_block_trade = block_flags);
+end
+
+"""
+    process_candlesticks_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of any of the candlestick endpoints.
+
+A candlestick record nests its prices one level down, under the `price`,
+`yes_bid`, and `yes_ask` keys. This flattens the open, high, low, and close of
+the traded price, and the close of each side of the book, into columns. The
+batch endpoint nests a list of candlesticks under each market, and both shapes
+land in the same table.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per interval. The columns are `ticker`, `end_period_ts`,
+  `end_period`, `open`, `high`, `low`, `close`, `yes_bid_close`,
+  `yes_ask_close`, `volume`, and `open_interest`. The price columns are in
+  dollars, and `end_period` is the end of the interval as a `DateTime` in UTC.
+"""
+function process_candlesticks_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    tickers = Array{Union{Missing,String},1}();
+    end_period_timestamps = Array{Union{Missing,Int64},1}();
+    end_periods = Array{Union{Missing,DateTime},1}();
+    opens = Array{Union{Missing,Float64},1}();
+    highs = Array{Union{Missing,Float64},1}();
+    lows = Array{Union{Missing,Float64},1}();
+    closes = Array{Union{Missing,Float64},1}();
+    yes_bid_closes = Array{Union{Missing,Float64},1}();
+    yes_ask_closes = Array{Union{Missing,Float64},1}();
+    volumes = Array{Union{Missing,Float64},1}();
+    open_interests = Array{Union{Missing,Float64},1}();
+
+    response_dict = JSON.parse(response);
+
+    # flatten the single market shape and the batch shape into one list -
+    candlestick_records = Array{Tuple{Union{Missing,String},Dict},1}();
+    for record ∈ _records(response_dict, "candlesticks")
+
+        if (isa(record, Dict) == false)
+            continue;
+        end
+
+        # the batch shape: a market ticker, and its own list of candlesticks -
+        nested = _records(record, "candlesticks");
+        if (isempty(nested) == false)
+
+            ticker_of_group = _as_string(_field(record, "ticker"));
+            for candlestick ∈ nested
+                if (isa(candlestick, Dict) == true)
+                    push!(candlestick_records, (ticker_of_group, candlestick));
+                end
+            end
+
+            continue;
+        end
+
+        # the single market shape: the record is the candlestick -
+        push!(candlestick_records, (_as_string(_field(record, "ticker")), record));
+    end
+
+    for (ticker_of_record, candlestick) ∈ candlestick_records
+
+        price = _nested(candlestick, "price");
+        yes_bid = _nested(candlestick, "yes_bid");
+        yes_ask = _nested(candlestick, "yes_ask");
+
+        timestamp = _as_int(_field(candlestick, "end_period_ts"));
+
+        push!(tickers, ticker_of_record);
+        push!(end_period_timestamps, timestamp);
+        push!(end_periods, ismissing(timestamp) == true ? missing : unix2datetime(timestamp));
+        push!(opens, _dollars_from(price, "open", "open_dollars"));
+        push!(highs, _dollars_from(price, "high", "high_dollars"));
+        push!(lows, _dollars_from(price, "low", "low_dollars"));
+        push!(closes, _dollars_from(price, "close", "close_dollars"));
+        push!(yes_bid_closes, _dollars_from(yes_bid, "close", "close_dollars"));
+        push!(yes_ask_closes, _dollars_from(yes_ask, "close", "close_dollars"));
+        push!(volumes, _count_from(candlestick, "volume", "volume_fp"));
+        push!(open_interests, _count_from(candlestick, "open_interest", "open_interest_fp"));
+    end
+
+    return DataFrame(ticker = tickers, end_period_ts = end_period_timestamps,
+        end_period = end_periods, open = opens, high = highs, low = lows, close = closes,
+        yes_bid_close = yes_bid_closes, yes_ask_close = yes_ask_closes, volume = volumes,
+        open_interest = open_interests);
+end
+
+"""
+    process_markets_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of `markets`, or of `historical/markets`, which returns the
+same records.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per market. The columns are `ticker`, `event_ticker`,
+  `title`, `status`, `yes_bid`, `yes_ask`, `last_price`, `volume`,
+  `open_interest`, `open_time`, and `close_time`. The price columns are in
+  dollars and the time columns are `DateTime` values in UTC.
+"""
+function process_markets_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    response_dict = JSON.parse(response);
+
+    return _markets_dataframe(_records(response_dict, "markets"));
+end
+
+"""
+    process_market_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of `markets/{ticker}`, or of `historical/markets/{ticker}`.
+Returns the same columns as [`process_markets_response_dataframe`](@ref), in a
+table with one row.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: a one row table, or an empty table when the response holds no market.
+"""
+function process_market_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    response_dict = JSON.parse(response);
+
+    # the single market endpoints wrap the record, e.g. {"market": {...}} -
+    market = _nested(response_dict, "market");
+    if (isempty(market) == true)
+        market = _unwrap_single_object(response_dict);
+    end
+
+    if (haskey(market, "ticker") == false)
+        return _markets_dataframe(Array{Any,1}());
+    end
+
+    return _markets_dataframe(Any[market]);
+end
+
+"""
+    process_events_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the `events` endpoint.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per event, with the columns `event_ticker`,
+  `series_ticker`, `title`, `sub_title`, `category`, and `mutually_exclusive`.
+  When the request asked for nested markets, read those from the payload rather
+  than from this table.
+"""
+function process_events_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    event_tickers = Array{Union{Missing,String},1}();
+    series_tickers = Array{Union{Missing,String},1}();
+    titles = Array{Union{Missing,String},1}();
+    sub_titles = Array{Union{Missing,String},1}();
+    categories = Array{Union{Missing,String},1}();
+    exclusive_flags = Array{Union{Missing,Bool},1}();
+
+    response_dict = JSON.parse(response);
+    for event ∈ _records(response_dict, "events")
+
+        if (isa(event, Dict) == false)
+            continue;
+        end
+
+        push!(event_tickers, _as_string(_field(event, "event_ticker")));
+        push!(series_tickers, _as_string(_field(event, "series_ticker")));
+        push!(titles, _as_string(_field(event, "title")));
+        push!(sub_titles, _as_string(_field(event, "sub_title")));
+        push!(categories, _as_string(_field(event, "category")));
+        push!(exclusive_flags, _as_bool(_field(event, "mutually_exclusive")));
+    end
+
+    return DataFrame(event_ticker = event_tickers, series_ticker = series_tickers,
+        title = titles, sub_title = sub_titles, category = categories,
+        mutually_exclusive = exclusive_flags);
+end
+
+"""
+    process_series_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the `series` endpoint.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per series, with the columns `ticker`, `title`,
+  `category`, `frequency`, and `contract_url`.
+"""
+function process_series_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    tickers = Array{Union{Missing,String},1}();
+    titles = Array{Union{Missing,String},1}();
+    categories = Array{Union{Missing,String},1}();
+    frequencies = Array{Union{Missing,String},1}();
+    contract_urls = Array{Union{Missing,String},1}();
+
+    response_dict = JSON.parse(response);
+    for series ∈ _records(response_dict, "series")
+
+        if (isa(series, Dict) == false)
+            continue;
+        end
+
+        push!(tickers, _as_string(_field(series, "ticker")));
+        push!(titles, _as_string(_field(series, "title")));
+        push!(categories, _as_string(_field(series, "category")));
+        push!(frequencies, _as_string(_field(series, "frequency")));
+        push!(contract_urls, _as_string(_field(series, "contract_url")));
+    end
+
+    return DataFrame(ticker = tickers, title = titles, category = categories,
+        frequency = frequencies, contract_url = contract_urls);
+end
+
+"""
+    process_orders_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the order endpoints, live or archived, and of the single
+order endpoint.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per order, with the columns `order_id`,
+  `client_order_id`, `ticker`, `action`, `side`, `order_type`, `status`,
+  `price`, `count`, `remaining_count`, and `created_time`. `price` is the limit
+  price in dollars, taken from whichever side the order was placed on.
+"""
+function process_orders_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    response_dict = JSON.parse(response);
+
+    # the list endpoints hold an array; the single order endpoint wraps one record -
+    records = _records(response_dict, "orders");
+    if (isempty(records) == true)
+
+        order = _nested(response_dict, "order");
+        if (haskey(order, "order_id") == true)
+            records = Any[order];
+        end
+    end
+
+    return _orders_dataframe(records);
+end
+
+"""
+    process_fills_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the fill endpoints, live or archived.
+
+A fill is one execution against one of your orders. An order that filled in
+three pieces has three fills, which is why reconciling a position against your
+own orders means summing fills rather than counting orders.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per fill, with the columns `trade_id`, `order_id`,
+  `ticker`, `action`, `side`, `count`, `yes_price`, `no_price`, `is_taker`, and
+  `created_time`. The price columns are in dollars.
+"""
+function process_fills_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    trade_ids = Array{Union{Missing,String},1}();
+    order_ids = Array{Union{Missing,String},1}();
+    tickers = Array{Union{Missing,String},1}();
+    actions = Array{Union{Missing,String},1}();
+    sides = Array{Union{Missing,String},1}();
+    counts = Array{Union{Missing,Float64},1}();
+    yes_prices = Array{Union{Missing,Float64},1}();
+    no_prices = Array{Union{Missing,Float64},1}();
+    taker_flags = Array{Union{Missing,Bool},1}();
+    created_times = Array{Union{Missing,DateTime},1}();
+
+    response_dict = JSON.parse(response);
+    for fill ∈ _records(response_dict, "fills")
+
+        if (isa(fill, Dict) == false)
+            continue;
+        end
+
+        push!(trade_ids, _as_string(_field(fill, "trade_id")));
+        push!(order_ids, _as_string(_field(fill, "order_id")));
+        push!(tickers, _as_string(_field(fill, "ticker")));
+        push!(actions, _as_string(_field(fill, "action")));
+        push!(sides, _as_string(_field(fill, "side")));
+        push!(counts, _count_from(fill, "count", "count_fp"));
+        push!(yes_prices, _dollars_from(fill, "yes_price", "yes_price_dollars"));
+        push!(no_prices, _dollars_from(fill, "no_price", "no_price_dollars"));
+        push!(taker_flags, _as_bool(_field(fill, "is_taker")));
+        push!(created_times, _as_datetime(_field(fill, "created_time")));
+    end
+
+    return DataFrame(trade_id = trade_ids, order_id = order_ids, ticker = tickers,
+        action = actions, side = sides, count = counts, yes_price = yes_prices,
+        no_price = no_prices, is_taker = taker_flags, created_time = created_times);
+end
+
+"""
+    process_positions_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the position endpoints, live or archived.
+
+A position is signed: a positive `position` is a holding of YES contracts and a
+negative one is a holding of NO contracts, which is how one number covers both
+sides of a market.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per market, with the columns `ticker`, `position`,
+  `market_exposure`, `realized_pnl`, `total_traded`, and
+  `resting_orders_count`. The three dollar columns are in dollars.
+"""
+function process_positions_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    tickers = Array{Union{Missing,String},1}();
+    positions = Array{Union{Missing,Float64},1}();
+    exposures = Array{Union{Missing,Float64},1}();
+    realized = Array{Union{Missing,Float64},1}();
+    traded = Array{Union{Missing,Float64},1}();
+    resting = Array{Union{Missing,Float64},1}();
+
+    response_dict = JSON.parse(response);
+    for position ∈ _records(response_dict, "market_positions")
+
+        if (isa(position, Dict) == false)
+            continue;
+        end
+
+        push!(tickers, _as_string(_field(position, "ticker")));
+        push!(positions, _count_from(position, "position", "position_fp"));
+        push!(exposures, _dollars_from(position, "market_exposure", "market_exposure_dollars"));
+        push!(realized, _dollars_from(position, "realized_pnl", "realized_pnl_dollars"));
+        push!(traded, _dollars_from(position, "total_traded", "total_traded_dollars"));
+        push!(resting, _count_from(position, "resting_orders_count", "resting_orders_count_fp"));
+    end
+
+    return DataFrame(ticker = tickers, position = positions, market_exposure = exposures,
+        realized_pnl = realized, total_traded = traded, resting_orders_count = resting);
+end
+
+"""
+    process_balance_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of the `portfolio/balance` endpoint.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: a one row table with the columns `balance` and
+  `available_balance`, both in dollars.
+"""
+function process_balance_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    response_dict = JSON.parse(response);
+
+    return DataFrame(
+        balance = [_dollars_from(response_dict, "balance", "balance_dollars")],
+        available_balance = [_dollars_from(response_dict, "available_balance",
+            "available_balance_dollars")]);
+end
+
+"""
+    process_generic_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
+
+Process the response of any endpoint that has no handler of its own. Finds the
+largest collection in the response and returns one row per record, with a column
+for every key that appears. A nested object or array is kept as its JSON text,
+so nothing in the response is discarded.
+
+This is the fallback of [`api`](@ref), and the handler to read an endpoint with
+while you are working out what it sends. When you know which fields you want,
+write a handler like the ones above: typed columns are easier to work with and
+they document what the endpoint gives you.
+
+### Arguments
+- `model::Type{T}`: the endpoint model type.
+- `response::String`: the JSON response body.
+
+### Returns
+- `DataFrame`: one row per record of the largest collection in the response, or
+  a one row table when the response holds a single object.
+"""
+function process_generic_response_dataframe(model::Type{T},
+    response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    response_dict = JSON.parse(response);
+
+    # find the collection: the longest array of objects in the response -
+    records = Array{Any,1}();
+    for key ∈ sort(collect(keys(response_dict)))
+
+        candidate = _records(response_dict, key);
+        if (length(candidate) > length(records))
+            records = candidate;
+        end
+    end
+
+    # no collection? then this is a single object response -
+    if (isempty(records) == true)
+        records = Any[_unwrap_single_object(response_dict)];
+    end
+
+    # the union of the keys across the records, in first seen order -
+    columns = Array{Symbol,1}();
+    for record ∈ records
+
+        if (isa(record, Dict) == false)
+            continue;
+        end
+
+        for key ∈ keys(record)
+
+            column = Symbol(key);
+            if (in(column, columns) == false)
+                push!(columns, column);
+            end
+        end
+    end
+
+    # build the table one row at a time, filling an absent key with missing -
+    dataframe = DataFrame();
+    for record ∈ records
+
+        if (isa(record, Dict) == false)
+            continue;
+        end
+
+        row = Dict{Symbol,Any}();
+        for column ∈ columns
+            row[column] = _scalarize(get(record, String(column), missing));
+        end
+
+        push!(dataframe, row; cols = :union);
+    end
+
+    return dataframe;
+end
+
+"""
+    cursor(payload::Dict) -> Union{Nothing,String}
+
+The pagination cursor of a response, or `nothing` on the last page. Kalshi sends
+an empty cursor when there is nothing more to read, and this treats that as
+`nothing`, so a paging loop stops on one condition.
+
+[`api`](@ref) follows the pages for you, so you need this only when you pass a
+handler that returns the parsed response instead of a table, or when you stopped
+a download with `max_pages` and want the cursor out of a payload by hand. A
+table that `max_pages` stopped carries the cursor in its metadata instead.
+
+### Arguments
+- `payload::Dict`: a parsed response body.
+
+### Returns
+- `Union{Nothing,String}`: the cursor of the next page, or `nothing` when the page is last.
+"""
+function cursor(payload::Dict)::Union{Nothing,String}
+
+    value = _field(payload, "cursor", nothing);
+    if (isnothing(value) == true || ismissing(value) == true)
+        return nothing;
+    end
+
+    if (isa(value, String) == false || isempty(value) == true)
+        return nothing;
+    end
+
+    return value;
+end
+
+# --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #

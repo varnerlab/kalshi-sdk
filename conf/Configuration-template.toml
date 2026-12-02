@@ -1,0 +1,36 @@
+# =============================================================================
+# KalshiSDK | configuration template
+# =============================================================================
+# Copy this file to conf/Configuration.toml and fill in the two credential
+# entries. Configuration.toml is in .gitignore, so it stays out of the
+# repository. The private key itself is never in this file: keep the PEM file
+# outside the repository, and name its path here.
+#
+# Generate an API key in your Kalshi account settings. Kalshi shows the key id
+# once and gives you the private key as a download that cannot be repeated.
+#
+# load_client() reads the [Credentials] table by default. Add more tables and
+# pass section = "..." to switch between accounts:
+#
+#     client = load_client(; section = "production")
+# =============================================================================
+[Credentials]
+
+# the REST host. Develop against the demo exchange:
+#   demo:       "https://external-api.demo.kalshi.co"
+#   production: "https://external-api.kalshi.com"
+base_url = "https://external-api.demo.kalshi.co"
+
+# the identifier of your API key, from your Kalshi account settings
+key_id = ""
+
+# the path to the PEM file that holds the private key of that key pair.
+# Keep this file outside the repository, e.g. "~/.kalshi/demo_private_key.pem"
+private_key_path = ""
+
+# optional. Left out, the websocket host is derived from base_url, which is
+# what you want unless Kalshi moves the endpoint.
+# stream_url = "wss://external-api-ws.demo.kalshi.co"
+
+# optional. Left out, the key algorithm is detected on the first signature.
+# keytype = "ed25519"

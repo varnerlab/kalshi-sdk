@@ -1,0 +1,22 @@
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+/Manifest.toml
+/docs/build/
+.vscode/
+.DS_Store
+
+# never commit credentials
+conf/Configuration.toml
+*.pem
+*.key
+.env
+
+# recorded data. These grow without bound and are the one thing in this project
+# that cannot be regenerated, so they belong in a backup, not in git history.
+/recordings/
+
+# small captured samples kept for developing the book reader against. Real
+# market data, so not committed, but deliberately outside /recordings/ so a
+# glob over a day's recording cannot pick them up.
+/samples/

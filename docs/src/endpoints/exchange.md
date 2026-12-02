@@ -1,0 +1,33 @@
+# Exchange
+
+These models read the state of the exchange itself: whether it is trading, when it trades, and what it charges. None of them needs a ticker, which makes [`MyKalshiGetExchangeStatusEndpointModel`](@ref) the simplest call to try when you are checking that your credentials and your clock are right.
+
+Every example on this page assumes `using KalshiSDK` and a client:
+
+```julia
+client = load_client();
+```
+
+See [Credentials](../api/client.md) for the configuration file it reads.
+
+All the models on this page are subtypes of [`AbstractKalshiExchangeEndpointModel`](@ref).
+
+| Model | What it does | Pages | Handler |
+|---|---|---|---|
+| [`MyKalshiGetExchangeStatusEndpointModel`](@ref) | whether the exchange and the trading engine are currently active | no | generic |
+| [`MyKalshiGetExchangeScheduleEndpointModel`](@ref) | the standard trading hours of the exchange, and any maintenance windows | no | generic |
+| [`MyKalshiGetUserDataTimestampEndpointModel`](@ref) | the timestamp of the most recent change to your account data | no | generic |
+| [`MyKalshiGetSeriesFeeChangesEndpointModel`](@ref) | announced and historical fee changes, by series | no | generic |
+
+**Pages** says whether [`api`](@ref) follows a cursor for that endpoint and merges the pages. **Handler** names the handler `api` uses by default; `generic` means the endpoint has no handler of its own and falls back to [`process_generic_response_dataframe`](@ref).
+
+```@docs
+MyKalshiGetExchangeStatusEndpointModel
+url(::KalshiClient, ::MyKalshiGetExchangeStatusEndpointModel)
+MyKalshiGetExchangeScheduleEndpointModel
+url(::KalshiClient, ::MyKalshiGetExchangeScheduleEndpointModel)
+MyKalshiGetUserDataTimestampEndpointModel
+url(::KalshiClient, ::MyKalshiGetUserDataTimestampEndpointModel)
+MyKalshiGetSeriesFeeChangesEndpointModel
+url(::KalshiClient, ::MyKalshiGetSeriesFeeChangesEndpointModel)
+```
