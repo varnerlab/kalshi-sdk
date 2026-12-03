@@ -7,8 +7,8 @@ DocMeta.setdocmeta!(KalshiSDK, :DocTestSetup, :(using KalshiSDK); recursive = tr
 # package moves, e.g. to github.com/varnerlab/kalshi-sdk: the canonical URL is
 # where the built docs are served, and a wrong one sends the version selector
 # and search engines to a site that is not there.
-const GITHUB_REPO = "github.com/viv-xy/kalshi-sdk-v"
-const CANONICAL_URL = "https://viv-xy.github.io/kalshi-sdk-v"
+const GITHUB_REPO = "github.com/varnerlab/kalshi-sdk"
+const CANONICAL_URL = "https://varnerlab.github.io/kalshi-sdk"
 
 makedocs(;
     modules  = [KalshiSDK],
