@@ -11,7 +11,7 @@ Documentation: see `docs/` — build it with the instructions at the bottom of t
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/viv-xy/kalshi-sdk-v.git")
+Pkg.add(url = "[https://varnerlab.github.io/kalshi-sdk.git]")
 ```
 
 Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs the
