@@ -38,8 +38,11 @@ a tag or a category that holds a space cannot break the URL.
 """
 function _encode_query_value(value)::String
 
+    if (isa(value, Bool) == true && value == true)
+        return "true";
+    end
     if (isa(value, Bool) == true)
-        return value == true ? "true" : "false";
+        return "false";
     end
 
     return HTTP.escapeuri(string(value));

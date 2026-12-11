@@ -34,8 +34,7 @@ residue of a subtraction like `1.0 - 0.58` formats as the price that was meant
 rather than as `0.42000000000000004`.
 
 ### Throws
-- `ArgumentError`: when the price needs more than four decimal places, since
-  rounding it here would send a price the caller did not name.
+- `ArgumentError`: when the price needs more than four decimal places, since rounding it here would send a price the caller did not name, or when the price would be sent as `0.0000` or less, or as `1.0000` or more.
 """
 function _fixed_point_dollars(price::Float64)::String
 
@@ -48,7 +47,13 @@ function _fixed_point_dollars(price::Float64)::String
             "and the exchange takes at most four. Round it to a price the market quotes."));
     end
 
+    # a price such as 1.0e-11 is within the tolerance of zero ten-thousandths.
+    # Sending it would place an order at a price of nothing -
     units = round(Int64, nearest);
+    if (units < 1 || units > 9_999)
+        throw(ArgumentError("a price of $(price) is outside what the exchange takes: " *
+            "the smallest price is 0.0001 and the largest is 0.9999."));
+    end
 
     return "$(div(units, 10_000))." * lpad(rem(units, 10_000), 4, '0');
 end
@@ -63,8 +68,7 @@ Kalshi supports fractional contracts down to a hundredth, so a count is a
 `Float64` and not an `Int64`.
 
 ### Throws
-- `ArgumentError`: when the count is not positive, or is finer than a hundredth
-  of a contract.
+- `ArgumentError`: when the count is not positive, is finer than a hundredth of a contract, or would be sent as `0.00`.
 """
 function _fixed_point_count(count::Float64)::String
 
@@ -81,7 +85,12 @@ function _fixed_point_count(count::Float64)::String
             "contract, which is the smallest piece the exchange takes."));
     end
 
+    # a count such as 1.0e-9 is within the tolerance of zero hundredths -
     units = round(Int64, nearest);
+    if (units < 1)
+        throw(ArgumentError("a count of $(count) is less than a hundredth of a " *
+            "contract, which is the smallest piece the exchange takes."));
+    end
 
     return "$(div(units, 100))." * lpad(rem(units, 100), 2, '0');
 end
@@ -111,10 +120,19 @@ function _book_side_and_price(action::String, side::String,
     price::Float64)::Tuple{String,Float64}
 
     # a NO price is a YES price seen from the other end of the dollar -
-    wire_price = (side == "no") ? (1.0 - price) : price;
+    wire_price = price;
+    if (side == "no")
+        wire_price = 1.0 - price;
+    end
 
     # buying YES and selling NO both rest on the bid; the other two on the ask -
-    book_side = ((action == "buy") == (side == "yes")) ? "bid" : "ask";
+    book_side = "ask";
+    if (action == "buy" && side == "yes")
+        book_side = "bid";
+    end
+    if (action == "sell" && side == "no")
+        book_side = "bid";
+    end
 
     return (book_side, wire_price);
 end
@@ -131,6 +149,10 @@ is folded into `side` by [`_book_side_and_price`](@ref), and the second exists
 only on the response.
 """
 function _order_payload(order::MyKalshiLimitOrderModel)::Dict{String,Any}
+
+    # the order is mutable, so a field may have changed since the constructor
+    # checked it. Check every field again before anything is built from it -
+    _assert_order(order);
 
     book_side, wire_price = _book_side_and_price(order.action, order.side, order.price);
 
@@ -178,6 +200,9 @@ rests on the book, and this one cannot.
 """
 function _order_payload(order::MyKalshiMarketOrderModel)::Dict{String,Any}
 
+    # as for a limit order: check again, because the order is mutable -
+    _assert_order(order);
+
     book_side, wire_price = _book_side_and_price(order.action, order.side, order.price);
 
     payload = Dict{String,Any}(
@@ -203,32 +228,92 @@ function _order_payload(order::MyKalshiMarketOrderModel)::Dict{String,Any}
 end
 
 """
+    _legacy_outcome_side(record::Dict) -> Union{Missing,String}
+
+The contract an order is positioned for, `"yes"` or `"no"`, read from the two
+deprecated fields of a legacy order record: `side`, the contract the order
+names, and `action`, `"buy"` or `"sell"`.
+
+Selling a contract is the same trade as buying the other one, and the exchange
+reports every order as the buy. So a legacy record that says sell YES is an
+order positioned for NO:
+
+| legacy `action` | legacy `side` | positioned for |
+| --- | --- | --- |
+| `buy` | `yes` | `yes` |
+| `sell` | `yes` | `no` |
+| `buy` | `no` | `no` |
+| `sell` | `no` | `yes` |
+
+Reading `side` alone, which an earlier version did, puts every sell on the
+wrong side of the book, and an [`amend`](@ref) of such an order would turn the
+sell into a buy.
+
+### Returns
+- `missing` when the record carries no `side`. The value of `side` when the record carries no `action`.
+"""
+function _legacy_outcome_side(record::Dict)::Union{Missing,String}
+
+    side = _as_string(_field(record, "side"));
+    action = _as_string(_field(record, "action"));
+
+    if (ismissing(side) == true || ismissing(action) == true)
+        return side;
+    end
+
+    # a sell of one contract is a buy of the other -
+    if (action == "sell" && side == "yes")
+        return "no";
+    end
+    if (action == "sell" && side == "no")
+        return "yes";
+    end
+
+    return side;
+end
+
+"""
     _order_from(record::Dict) -> Order
 
 Build an [`Order`](@ref) from the order record of a response.
 
-The response reports an order twice over: `outcome_side` is the contract it is
-positioned for, and `book_side` is where it sits on the YES book. Either can
-stand in for the other, so an absent `book_side` is derived rather than left
-missing, and an absent `outcome_side` falls back to the deprecated `side`.
+The response reports an order twice over: `outcome_side` is the contract the
+order is positioned for, and `book_side` is where the order sits on the YES
+book. `"yes"` goes with `"bid"` and `"no"` goes with `"ask"`, so either field
+gives the other, and a record that carries only one of the two has the other
+derived. A legacy record carries neither, and
+[`_legacy_outcome_side`](@ref) reads the deprecated `side` and `action`.
 
 Both prices come back on a V2 record. When only one does, the other is one
 minus it, because the two contracts of a market split a dollar.
 """
 function _order_from(record::Dict)::Order
 
+    # an order with no identifier is reported with an empty one, because the
+    # field of the Order is a String -
     order_id = _as_string(_field(record, "order_id"));
-
-    # outcome_side is the field now; side is deprecated but still arrives -
-    outcome_side = _as_string(_field(record, "outcome_side"));
-    if (ismissing(outcome_side) == true)
-        outcome_side = _as_string(_field(record, "side"));
+    if (ismissing(order_id) == true)
+        order_id = "";
     end
 
-    # 'bid' is equivalent to outcome_side 'yes', 'ask' to 'no' -
+    # the two readings of where the order sits. Each one fills in for the other -
+    outcome_side = _as_string(_field(record, "outcome_side"));
     book_side = _as_string(_field(record, "book_side"));
+
+    if (ismissing(outcome_side) == true && ismissing(book_side) == false)
+        outcome_side = "yes";
+        if (book_side == "ask")
+            outcome_side = "no";
+        end
+    end
+    if (ismissing(outcome_side) == true)
+        outcome_side = _legacy_outcome_side(record);
+    end
     if (ismissing(book_side) == true && ismissing(outcome_side) == false)
-        book_side = (outcome_side == "no") ? "ask" : "bid";
+        book_side = "bid";
+        if (outcome_side == "no")
+            book_side = "ask";
+        end
     end
 
     yes_price = _dollars_from(record, "yes_price", "yes_price_dollars");
@@ -237,35 +322,39 @@ function _order_from(record::Dict)::Order
     # the two contracts of a market split a dollar, so either gives the other -
     if (ismissing(yes_price) == true && ismissing(no_price) == false)
         yes_price = 1.0 - no_price;
-    elseif (ismissing(no_price) == true && ismissing(yes_price) == false)
+    end
+    if (ismissing(no_price) == true && ismissing(yes_price) == false)
         no_price = 1.0 - yes_price;
     end
 
-    # the price of the contract the caller asked for, which is the one they named -
-    price = (ismissing(outcome_side) == false && outcome_side == "no") ? no_price : yes_price;
+    # the price of the contract the order is positioned for -
+    price = yes_price;
+    if (ismissing(outcome_side) == false && outcome_side == "no")
+        price = no_price;
+    end
 
-    return Order(
-        ismissing(order_id) == true ? "" : order_id,
-        _as_string(_field(record, "client_order_id")),
-        _as_string(_field(record, "ticker")),
-        outcome_side,
-        book_side,
-        _as_string(_field(record, "type")),
-        _as_string(_field(record, "status")),
-        _count_from(record, "count", "initial_count_fp"),
-        _count_from(record, "fill_count", "fill_count_fp"),
-        _count_from(record, "remaining_count", "remaining_count_fp"),
-        yes_price,
-        no_price,
-        price,
-        _dollars_from(record, "taker_fill_cost", "taker_fill_cost_dollars"),
-        _dollars_from(record, "maker_fill_cost", "maker_fill_cost_dollars"),
-        _dollars_from(record, "taker_fees", "taker_fees_dollars"),
-        _dollars_from(record, "maker_fees", "maker_fees_dollars"),
-        _as_datetime(_field(record, "created_time")),
-        _as_datetime(_field(record, "last_update_time")),
-        _as_datetime(_field(record, "expiration_time")),
-    );
+    # the rest of the fields, each under the name of the field it fills. Order
+    # takes its twenty fields by position, in the order of this list, so the
+    # names are what make the call that follows checkable -
+    client_order_id = _as_string(_field(record, "client_order_id"));
+    ticker = _as_string(_field(record, "ticker"));
+    order_type = _as_string(_field(record, "type"));
+    status = _as_string(_field(record, "status"));
+    initial_count = _count_from(record, "count", "initial_count_fp");
+    fill_count = _count_from(record, "fill_count", "fill_count_fp");
+    remaining_count = _count_from(record, "remaining_count", "remaining_count_fp");
+    taker_fill_cost = _dollars_from(record, "taker_fill_cost", "taker_fill_cost_dollars");
+    maker_fill_cost = _dollars_from(record, "maker_fill_cost", "maker_fill_cost_dollars");
+    taker_fees = _dollars_from(record, "taker_fees", "taker_fees_dollars");
+    maker_fees = _dollars_from(record, "maker_fees", "maker_fees_dollars");
+    created_time = _as_datetime(_field(record, "created_time"));
+    last_update_time = _as_datetime(_field(record, "last_update_time"));
+    expiration_time = _as_datetime(_field(record, "expiration_time"));
+
+    return Order(order_id, client_order_id, ticker, outcome_side, book_side, order_type,
+        status, initial_count, fill_count, remaining_count, yes_price, no_price, price,
+        taker_fill_cost, maker_fill_cost, taker_fees, maker_fees, created_time,
+        last_update_time, expiration_time);
 end
 
 """
@@ -315,29 +404,50 @@ _order_id_of(order::Order) = order.order_id;
 _order_id_of(order::AbstractString) = String(order);
 
 """
-    _amend(client::KalshiClient, order_id::String, ticker::String, action::String,
-        side::String, price::Float64, count::Float64,
-        subaccount::Union{Nothing,Int64}) -> Order
+    _amend_payload(ticker::String, action::String, side::String, price::Float64,
+        count::Float64) -> Dict{String,Any}
 
-Send an `AmendOrderV2Request`. Both [`amend`](@ref) methods come through here,
-so the four required fields are built in one place.
+The body of an `AmendOrderV2Request`: the ticker, the side of the YES book, the
+YES price, and the count. `action`, `side`, and `price` describe the order the
+way a caller says it, as a buy or a sell of the YES or the NO contract at the
+price of that contract, and [`_book_side_and_price`](@ref) translates them.
+
+### Throws
+- `ArgumentError`: when `ticker` is empty, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, or when `count` is not a positive multiple of `0.01`.
 """
-function _amend(client::KalshiClient, order_id::String, ticker::String, action::String,
-    side::String, price::Float64, count::Float64,
-    subaccount::Union{Nothing,Int64})::Order
+function _amend_payload(ticker::String, action::String, side::String, price::Float64,
+    count::Float64)::Dict{String,Any}
 
+    _assert_required(ticker, "ticker", "amend");
+    _assert_one_of(action, ["buy", "sell"], "action", "amend");
+    _assert_one_of(side, ["yes", "no"], "side", "amend");
     _assert_price(price, "price", "amend");
     _assert_count(count, "count", "amend");
 
     book_side, wire_price = _book_side_and_price(action, side, price);
 
     # all four, on every amend: there is no amend-the-price-only request -
-    payload = Dict{String,Any}(
+    return Dict{String,Any}(
         "ticker" => ticker,
         "side" => book_side,
         "price" => _fixed_point_dollars(wire_price),
         "count" => _fixed_point_count(count),
     );
+end
+
+"""
+    _amend(client::KalshiClient, order_id::String, ticker::String, action::String,
+        side::String, price::Float64, count::Float64,
+        subaccount::Union{Nothing,Int64}) -> Order
+
+Send an `AmendOrderV2Request`. Both [`amend`](@ref) methods come through here,
+and [`_amend_payload`](@ref) builds the body of the request.
+"""
+function _amend(client::KalshiClient, order_id::String, ticker::String, action::String,
+    side::String, price::Float64, count::Float64,
+    subaccount::Union{Nothing,Int64})::Order
+
+    payload = _amend_payload(ticker, action, side, price, count);
 
     model = MyKalshiAmendOrderEndpointModel(order_id = order_id,
         subaccount = subaccount, payload = payload);
@@ -374,8 +484,12 @@ package translates in exactly one place:
 So buying NO at `0.58` and selling YES at `0.42` are the same order, and the
 exchange cannot tell them apart. The returned [`Order`](@ref) reports both
 readings: `outcome_side` is the contract you are positioned for, `book_side` is
-where the order sits on the YES book, and `price` is restated back into the
-contract you asked for.
+where the order sits on the YES book, and `price` is the price of the
+`outcome_side` contract.
+
+A sell comes back restated as the buy of the other contract. An order placed as
+sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
+`yes_price = 0.42`, and `price = 0.58`.
 
 ### Arguments
 - `client::KalshiClient`: the client that holds the credentials and the host.
@@ -387,7 +501,7 @@ contract you asked for.
 
 ### Throws
 - `KalshiError`: when the exchange refuses the order, e.g. for insufficient balance or a closed market.
-- `ArgumentError`: when a price needs more than four decimal places, or a count is finer than a hundredth of a contract.
+- `ArgumentError`: when a field of the order was changed to a value the constructor would have refused, when a price needs more than four decimal places, or when a count is finer than a hundredth of a contract.
 
 ### Example
 ```julia
@@ -564,8 +678,9 @@ function amend(client::KalshiClient, order::Order; price::Float64, count::Float6
             "carries none. Pass the order id and action/side instead."));
     end
 
-    # buying the outcome this order is positioned for reproduces its own book side,
-    # and reads the caller's price in the same currency the Order reports it in -
+    # an Order is always reported as the buy of its outcome_side contract, so
+    # "buy" of outcome_side puts the amended order on the book side the order
+    # already has, and reads price as the price of that same contract -
     return _amend(client, _order_id_of(order), order.ticker, "buy", order.outcome_side,
         price, count, subaccount);
 end
@@ -605,10 +720,6 @@ pass must describe the order as it was placed.
 function amend(client::KalshiClient, order_id::AbstractString; ticker::String,
     action::String, side::String, price::Float64, count::Float64,
     subaccount::Union{Nothing,Int64} = nothing)::Order
-
-    _assert_required(ticker, "ticker", "amend");
-    _assert_one_of(action, ["buy", "sell"], "action", "amend");
-    _assert_one_of(side, ["yes", "no"], "side", "amend");
 
     return _amend(client, String(order_id), ticker, action, side, price, count, subaccount);
 end

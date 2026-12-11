@@ -48,7 +48,7 @@ The websocket host of the demo exchange.
 const KALSHI_DEMO_STREAM_URL = "wss://external-api-ws.demo.kalshi.co";
 
 # how hard we retry a rate limited request before giving up -
-const _MAX_RETRIES = 5;
+const _MAX_ATTEMPTS = 5;
 const _INITIAL_BACKOFF = 2.0;   # seconds
 
 # --- CONSTANTS ABOVE HERE ------------------------------------------------------------------------------------- #
@@ -182,27 +182,47 @@ Sign `text` with the private key and return the signature encoded with base64,
 which is the form the header takes. An Ed25519 key signs the text itself; an RSA
 key signs with PSS padding over a SHA-256 digest, with a salt the length of the
 digest, which is what Kalshi expects.
+
+### Throws
+- `ArgumentError`: when `openssl` cannot sign with the file at `private_key_path`, e.g. because the file is not a private key, or `keytype` names the wrong algorithm for it.
+- `InterruptException`: when an interrupt arrives while `openssl` runs.
 """
 function _sign_text(private_key_path::String, text::String, keytype::Symbol)::String
 
     _assert_openssl_available();
 
-    # openssl reads and writes files, so we hand it a directory that is removed afterwards -
-    return mktempdir() do directory
-
+    # openssl reads and writes files, so we work in a directory that is removed
+    # when we are done, whether the signing worked or not -
+    directory = mktempdir();
+    try
         message_path = joinpath(directory, "message.bin");
         signature_path = joinpath(directory, "signature.bin");
         write(message_path, text);
 
+        command = `openssl dgst -sha256 -sign $(private_key_path) -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest -out $(signature_path) $(message_path)`;
         if (keytype == :ed25519)
-            run(pipeline(`openssl pkeyutl -sign -inkey $(private_key_path) -rawin -in $(message_path) -out $(signature_path)`,
-                stderr = devnull));
-        else
-            run(pipeline(`openssl dgst -sha256 -sign $(private_key_path) -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest -out $(signature_path) $(message_path)`,
-                stderr = devnull));
+            command = `openssl pkeyutl -sign -inkey $(private_key_path) -rawin -in $(message_path) -out $(signature_path)`;
+        end
+
+        # the error of openssl can quote the contents of the key file, so its
+        # output is discarded and we throw our own error in its place -
+        try
+            run(pipeline(command, stderr = devnull));
+        catch exception
+
+            # an interrupt that arrives while openssl runs is not a bad key -
+            if (isa(exception, InterruptException) == true)
+                rethrow();
+            end
+
+            throw(ArgumentError("openssl could not sign with the private key at " *
+                "$(private_key_path), read as an $(keytype) key. Check that the file is the " *
+                "private key of your Kalshi API key, in PEM format."));
         end
 
         return base64encode(read(signature_path));
+    finally
+        rm(directory; force = true, recursive = true);
     end
 end
 
@@ -241,8 +261,14 @@ end
 
 Send one signed request and return the body of the response as a `String`. A
 `429` is retried with an increasing wait, because Kalshi sends no `Retry-After`
-header and the caller cannot know how long to hold off. Any other status outside
-200 to 299 throws a [`KalshiError`](@ref).
+header and the caller cannot know how long to hold off. The request is sent at
+most `_MAX_ATTEMPTS` times, with waits of 2, 4, 8, and 16 seconds between the
+attempts. Any other status outside 200 to 299 throws a [`KalshiError`](@ref).
+
+A redirect is not followed, and is thrown as a [`KalshiError`](@ref) with its
+`3xx` status. HTTP.jl would otherwise send the request again to the address the
+redirect names, with the access key and the signature in its headers, and the
+exchange never redirects an API call.
 
 Mutates `client` through [`_build_headers!`](@ref), which caches the key
 algorithm, so the name ends in `!`.
@@ -250,11 +276,13 @@ algorithm, so the name ends in `!`.
 ### Throws
 - `ArgumentError`: when the URL is malformed, or the exchange cannot be reached.
 - `KalshiError`: when the status is not a success.
+- `InterruptException`: when the request is interrupted, e.g. by `Ctrl-C`.
 """
 function _http_call!(client::KalshiClient, method::String, request_url::String;
     body = nothing)::String
 
-    # should we check if this string is formatted as a URL?
+    # the URL must name its scheme. Without one, HTTP.jl fails with an error
+    # that does not say what is wrong -
     if (startswith(request_url, "https://") == false && startswith(request_url, "http://") == false)
         throw(ArgumentError("the url is not properly formatted: it must start with http:// or https://"));
     end
@@ -268,27 +296,38 @@ function _http_call!(client::KalshiClient, method::String, request_url::String;
     end
 
     # send the request. We handle the status on our own, so HTTP.jl does NOT throw
-    # for it and does NOT retry. Each attempt is signed again, because a retry a few
-    # seconds later carries a timestamp the exchange would otherwise reject -
+    # for it, does NOT retry, and does NOT follow a redirect. Each attempt is
+    # signed again, because a retry a few seconds later carries a timestamp the
+    # exchange would otherwise reject -
     response = nothing;
-    for attempt ∈ 1:_MAX_RETRIES
+    for attempt ∈ 1:_MAX_ATTEMPTS
 
         request_headers = vcat(_build_headers!(client, method, request_url), extra_headers);
 
         try
             response = HTTP.request(method, request_url, request_headers, payload;
-                status_exception = false, retry = false);
-        catch
+                status_exception = false, retry = false, redirect = false);
+        catch exception
+
+            # an interrupt is the user stopping the call, not a network failure.
+            # HTTP.jl wraps the interrupt in its own error, so look inside -
+            cause = _root_cause(exception);
+            if (isa(cause, InterruptException) == true)
+                throw(cause);
+            end
+
             # the error of HTTP.jl can quote the headers, which hold the signature
-            # of the request, so we throw our own error in its place -
-            throw(ArgumentError("HTTP $(method) call failed: we could not reach the exchange. " *
-                "Check the base URL of the client and your network connection."));
+            # of the request, so we throw our own error in its place and keep
+            # only the name of the type of the original -
+            throw(ArgumentError("HTTP $(method) call failed: we could not reach the exchange " *
+                "($(nameof(typeof(cause)))). Check the base URL of the client and " *
+                "your network connection."));
         end
 
         # a 429 means we are over the rate limit: wait, and try again -
-        if (response.status == 429 && attempt < _MAX_RETRIES)
+        if (response.status == 429 && attempt < _MAX_ATTEMPTS)
             wait_seconds = _INITIAL_BACKOFF * 2.0^(attempt - 1);
-            @warn "Rate limited (429), retrying in $(wait_seconds)s (attempt $(attempt)/$(_MAX_RETRIES))";
+            @warn "Rate limited (429), retrying in $(wait_seconds)s (attempt $(attempt)/$(_MAX_ATTEMPTS))";
             sleep(wait_seconds);
             continue;
         end
@@ -389,17 +428,18 @@ request, with the JSON body of the model, and is never paginated.
 ### Arguments
 - `client::KalshiClient`: the client that holds the credentials and the host. See [`load_client`](@ref).
 - `model::AbstractKalshiEndpointModel`: the endpoint model that describes the request.
-- `handler::Function`: the function that receives the type of the model and the body of one page as a `String`. The default returns a `DataFrame`; see [Response handlers](@ref).
+- `handler::Function`: the function that receives the type of the model and the body of one page as a `String`. The default returns a `DataFrame`; see [Response handlers](@ref). The results of several pages are merged, which `api` can do for a `DataFrame`, a `Dict`, or a `Vector`. A handler that returns anything else, such as the body itself, works on an endpoint that is not paginated, and on a paginated endpoint with `max_pages = 1`.
 - `max_pages::Union{Nothing,Int}`: the number of pages after which a paginated request stops. `nothing` follows every page.
 
 ### Returns
 - The result of the handler. A paginated endpoint returns the merged result of all pages.
 - A `DataFrame` result that `max_pages` stopped carries the cursor of the next page in its metadata under `"next_cursor"`, which you read with `metadata(table, "next_cursor", nothing)` and pass back as the `cursor` field of the model to resume.
+- A merged `Dict` result holds, under `"cursor"`, the cursor of the next page when `max_pages` stopped the download, and an empty string when every page was read.
 
 ### Throws
 - `KalshiError`: when the response status is not in the range 200 to 299.
-- `ArgumentError`: when `max_pages` is less than `1`, when the exchange cannot be reached, or when the URL is malformed. The page check sends no request.
-- `ErrorException`: when `openssl`, which signs the request, is not on the PATH.
+- `ArgumentError`: when `max_pages` is less than `1`, when the exchange cannot be reached, when the URL is malformed, or when a second page is needed and the handler returned a result that cannot be merged. The check of `max_pages` sends no request.
+- `ErrorException`: when `openssl`, which signs the request, is not on the PATH, or when the exchange returns a cursor it has already returned, which would otherwise repeat the same pages without end.
 
 ### Example
 ```julia
@@ -438,6 +478,13 @@ function api(client::KalshiClient, model::AbstractKalshiEndpointModel;
     pages = Any[];
     remaining_cursor = nothing;
 
+    # every cursor followed so far, to catch a cursor that comes back. A
+    # download that resumes from a cursor has followed that cursor already -
+    seen_cursors = Set{String}();
+    if (_is_paginated(model) == true && isnothing(model.cursor) == false)
+        push!(seen_cursors, model.cursor);
+    end
+
     while (true)
 
         body = _http_call!(client, "GET", request_url);
@@ -453,10 +500,29 @@ function api(client::KalshiClient, model::AbstractKalshiEndpointModel;
             break;
         end
 
+        # a cursor we have already followed leads to pages we have already
+        # read, and following it again would never end. This check comes before
+        # the page cap, so that a repeated cursor is never handed back to the
+        # caller as the place to resume from -
+        if (in(token, seen_cursors) == true)
+            throw(ErrorException("the exchange returned the cursor \"$(token)\" twice " *
+                "for $(typeof(model)), after $(length(pages)) pages. The download was " *
+                "stopped, because following that cursor again would repeat the same pages."));
+        end
+        push!(seen_cursors, token);
+
         # stop at the page cap, and remember where we stopped -
         if (isnothing(max_pages) == false && length(pages) >= max_pages)
             remaining_cursor = token;
             break;
+        end
+
+        # another page is coming, so the results will be merged. Refuse a result
+        # that cannot be merged now, before the rest of the pages are downloaded -
+        if (_is_mergeable(pages[1]) == false)
+            throw(ArgumentError("the handler returned a $(typeof(pages[1])), and api can " *
+                "merge the pages of a DataFrame, a Dict, or a Vector only. Pass " *
+                "max_pages = 1 and follow the cursor yourself, or return one of those three."));
         end
 
         request_url = _url_with_cursor(client, model, token);
@@ -472,6 +538,17 @@ function api(client::KalshiClient, model::AbstractKalshiEndpointModel;
     # a table that the page cap stopped carries the cursor of the next page -
     if (isnothing(remaining_cursor) == false && isa(result, DataFrame) == true)
         metadata!(result, "next_cursor", remaining_cursor; style = :note);
+    end
+
+    # merged dictionaries hold whichever cursor the last page that had one
+    # carried, and the last page of a download often carries none. Set the
+    # cursor to what is true of the whole download: the next page when the page
+    # cap stopped us, and empty when every page was read -
+    if (length(pages) > 1 && isa(result, Dict) == true && haskey(result, "cursor") == true)
+        result["cursor"] = "";
+        if (isnothing(remaining_cursor) == false)
+            result["cursor"] = remaining_cursor;
+        end
     end
 
     return result;

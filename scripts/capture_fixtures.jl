@@ -9,7 +9,7 @@
 #
 # The script discovers live tickers first, then walks the read endpoints. A
 # failure on one is recorded and the rest continue, so one bad call does not
-# cost you the others.
+# cost you the others. The script exits with code 1 when any capture failed.
 #
 # It never calls a write endpoint. Nothing here can place an order.
 #
@@ -81,7 +81,9 @@ leave out, e.g. `series_ticker`.
 """
 function _text(record::Dict, key::String)::Union{Nothing,String}
 
-    haskey(record, key) || return nothing;
+    if (haskey(record, key) == false)
+        return nothing;
+    end
 
     value = record[key];
     if (isa(value, String) == false || isempty(value) == true)
@@ -98,12 +100,18 @@ An RFC 3339 timestamp from a response, as a unix timestamp in seconds.
 """
 function _unix_from(text)::Union{Nothing,Int64}
 
-    isa(text, String) || return nothing;
-    isempty(text) && return nothing;
+    if (isa(text, String) == false || isempty(text) == true)
+        return nothing;
+    end
 
+    # DateTime holds no zone and reads at most three fraction digits, so the
+    # fraction and the zone are cut off before parsing. The result is in whole
+    # seconds, so the fraction is not needed -
     trimmed = replace(text, r"(\.\d+)?(Z|[+-]\d{2}:?\d{2})$" => "");
     stamp = tryparse(DateTime, trimmed);
-    isnothing(stamp) && return nothing;
+    if (isnothing(stamp) == true)
+        return nothing;
+    end
 
     return round(Int64, datetime2unix(stamp));
 end
@@ -144,7 +152,10 @@ function _capture(name::String, model, client::KalshiClient)::Bool
             end
         end
 
-        note = rows == 0 ? "single object or empty" : "$(rows) records";
+        note = "$(rows) records";
+        if (rows == 0)
+            note = "single object or empty";
+        end
         println("ok    $(note)");
         push!(RESULTS, (name, :ok, note));
 
@@ -208,7 +219,9 @@ try
 
     for event ∈ get(payload, "events", [])
 
-        isa(event, Dict) || continue;
+        if (isa(event, Dict) == false)
+            continue;
+        end
 
         candidate_event = _text(event, "event_ticker");
         candidate_series = _text(event, "series_ticker");
@@ -219,7 +232,9 @@ try
             for market ∈ markets
                 if (isa(market, Dict) == true)
                     candidate = _text(market, "ticker");
-                    isnothing(candidate) || push!(tickers, candidate);
+                    if (isnothing(candidate) == false)
+                        push!(tickers, candidate);
+                    end
                 end
             end
         end
@@ -231,7 +246,13 @@ try
             global event_ticker = candidate_event;
             global series_ticker = candidate_series;
             global market_ticker = first(tickers);
-            global second_market_ticker = length(tickers) > 1 ? tickers[2] : first(tickers);
+
+            # a second market for the batch endpoints, or the first again when
+            # the event has only one -
+            global second_market_ticker = first(tickers);
+            if (length(tickers) > 1)
+                global second_market_ticker = tickers[2];
+            end
             break;
         end
     end
@@ -244,7 +265,9 @@ try
 
     for market ∈ get(payload, "markets", [])
 
-        isa(market, Dict) || continue;
+        if (isa(market, Dict) == false)
+            continue;
+        end
 
         candidate = _text(market, "ticker");
         if (isnothing(candidate) == false)
@@ -439,3 +462,8 @@ println();
 println("Now run the suite: the fixtures are picked up automatically.");
 println("  julia --project=. -e 'using Pkg; Pkg.test()'");
 println("=" ^ 78);
+
+# exit with code 1 when a capture failed, so a script that calls this one can tell -
+if (isempty(failed) == false)
+    exit(1);
+end

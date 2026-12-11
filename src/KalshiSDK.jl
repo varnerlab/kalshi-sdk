@@ -7,6 +7,7 @@ module KalshiSDK
     import Base64: base64encode # encode the signature of a request
     import Dates: DateTime, unix2datetime, datetime2unix, now, UTC # the timestamps on the records
     import Dates: format, @dateformat_str # naming the recorder's hourly files
+    import Dates: Millisecond, Minute # the fraction of a second and the zone offset of a timestamp
     import DataFrames: DataFrame, metadata, metadata! # tables for the responses
 
     # load my codes -
@@ -63,7 +64,7 @@ module KalshiSDK
     export KalshiStream, connect_market_stream
     export subscribe!, unsubscribe!
     export on_orderbook_snapshot, on_orderbook_delta, on_trade, on_ticker, on_fill
-    export on_sequence_gap
+    export on_sequence_gap, on_connect, on_disconnect
     export start!, stop!, isrunning
 
     # the recorder -

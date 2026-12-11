@@ -30,10 +30,26 @@ const STALE_SECONDS = parse(Float64, get(ENV, "STALE_SECONDS", "120"));
 const QUIET_SECONDS = parse(Float64, get(ENV, "QUIET_SECONDS", "600"));
 const NOTIFY = get(ENV, "NOTIFY", "0") == "1";
 
-const DIRECTORY = let positional = filter(a -> startswith(a, "--") == false, ARGS)
-    isempty(positional) == true ?
-        joinpath(dirname(dirname(@__FILE__)), "recordings") : String(positional[1])
-end;
+
+"""
+    directory_from_arguments() -> String
+
+The recording directory to check: the first command line argument that is not
+an option such as `--watch`, or `recordings/` in the root of the repository
+when no directory was given.
+"""
+function directory_from_arguments()::String
+
+    for argument ∈ ARGS
+        if (startswith(argument, "--") == false)
+            return String(argument);
+        end
+    end
+
+    return joinpath(dirname(dirname(@__FILE__)), "recordings");
+end
+
+const DIRECTORY = directory_from_arguments();
 const WATCH = in("--watch", ARGS);
 
 """
@@ -45,8 +61,9 @@ worse than no watchdog.
 """
 function notify(title::String, message::String)
 
-    NOTIFY == false && return nothing;
-    Sys.isapple() == false && return nothing;
+    if (NOTIFY == false || Sys.isapple() == false)
+        return nothing;
+    end
 
     try
         script = "display notification \"$(message)\" with title \"$(title)\"";
@@ -107,28 +124,45 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
     push!(lines, "gaps             $(gaps)");
     push!(lines, "write errors     $(write_errors)");
 
-    # Did it shut down on purpose? A recorder that wrote a `stopped` event
-    # finished its run; one whose heartbeat simply went cold did not. Reporting
-    # those the same way is how a watchdog teaches you to ignore it.
-    stopped_cleanly = false;
+    # How did the last run end? Read the events of the last run, newest first,
+    # back to its `started` event. Three endings have to be told apart:
+    #
+    #   finished on purpose   a `stopped` event and no failure event
+    #   stopped by an error   a `stopped` event after a `stream_failed` or a
+    #                         `record_loop_failed` event. The recorder closes its
+    #                         files on an error too, so `stopped` alone proves
+    #                         nothing
+    #   died                  no `stopped` event: the heartbeat simply went cold
+    #
+    # Reporting these the same way is how a watchdog teaches you to ignore it.
+    wrote_stopped = false;
+    failed = false;
     events_path = joinpath(directory, "events.jsonl");
     if (isfile(events_path) == true)
         for line ∈ Iterators.reverse(collect(eachline(events_path)))
+
+            event = "";
             try
-                record = JSON.parse(line);
-                event = get(record, "event", "");
-                if (event == "stopped" || event == "interrupted" ||
-                    event == "duration_reached")
-                    stopped_cleanly = true;
-                    break;
-                end
-                if (event == "started")
-                    break;      # a later run began and has not stopped
-                end
+                event = get(JSON.parse(line), "event", "");
             catch
-                continue;
+                continue;       # a line that is not JSON says nothing either way
+            end
+
+            if (event == "started")
+                break;          # the events before this one belong to an earlier run
+            end
+            if (event == "stopped")
+                wrote_stopped = true;
+            end
+            if (event == "stream_failed" || event == "record_loop_failed")
+                failed = true;
             end
         end
+    end
+
+    stopped_cleanly = false;
+    if (wrote_stopped == true && failed == false)
+        stopped_cleanly = true;
     end
 
     running = get(beat, "running", false);
@@ -138,6 +172,15 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
         push!(lines, "this recorder finished its run cleanly; it is not broken.");
         push!(lines, "nothing is being recorded now, so start it again when you want more.");
         return (true, lines);
+    end
+
+    # a run that an error stopped says so itself, and the other checks would
+    # only repeat it -
+    if (failed == true && running == false)
+        push!(lines, "");
+        push!(lines, "the recorder stopped because of an error, and nothing is being recorded.");
+        push!(lines, "The stream_failed or record_loop_failed event in events.jsonl holds the reason.");
+        return (false, lines);
     end
 
     # is it alive at all?
@@ -186,7 +229,9 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
     if (isfile(events_path) == true)
         recent = String[];
         for line ∈ Iterators.reverse(collect(eachline(events_path)))
-            length(recent) >= 5 && break;
+            if (length(recent) >= 5)
+                break;
+            end
             try
                 record = JSON.parse(line);
                 level = get(record, "level", "?");
@@ -205,8 +250,11 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
         end
     end
 
-    return (isempty(problems) == true, isempty(problems) == true ? lines :
-        vcat(lines, "", problems));
+    if (isempty(problems) == true)
+        return (true, lines);
+    end
+
+    return (false, vcat(lines, "", problems));
 end
 
 function report(directory::String)::Bool
@@ -236,17 +284,16 @@ end
 
 if (WATCH == true)
 
+    # Ctrl-C ends this loop by ending the script, which is all a watcher needs -
     println("watching $(DIRECTORY) every 60 s. ^C to stop.");
-    try
-        while (true)
-            report(DIRECTORY);
-            sleep(60.0);
-        end
-    catch exception
-        isa(exception, InterruptException) || rethrow();
-        println("stopped watching.");
+    while (true)
+        report(DIRECTORY);
+        sleep(60.0);
     end
-    exit(0);
 end
 
-exit(report(DIRECTORY) == true ? 0 : 1);
+# one check: exit 0 when healthy and 1 when not, so cron or launchd can act on it -
+if (report(DIRECTORY) == true)
+    exit(0);
+end
+exit(1);

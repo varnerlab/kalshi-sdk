@@ -14,7 +14,7 @@ opens the websocket feed.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/viv-xy/kalshi-sdk-v.git")
+Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
 ```
 
 Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs
@@ -41,8 +41,16 @@ client = load_client();
 book = api(client, MyKalshiGetMarketOrderbookEndpointModel(
     ticker = "KXBTCD-26DEC31-T100000", depth = 10));
 
-best_bid = maximum(book[book.side .== "yes", :price]);       # the best YES bid
-best_ask = 1.0 - maximum(book[book.side .== "no", :price]);  # the best YES ask
+yes_prices = book[book.side .== "yes", :price];
+no_prices  = book[book.side .== "no", :price];
+
+# a side with no resting orders has no best price, and maximum(...) of an
+# empty column throws, so check both sides first
+if (isempty(yes_prices) == false && isempty(no_prices) == false)
+    best_bid = maximum(yes_prices);          # the best YES bid
+    best_ask = 1.0 - maximum(no_prices);     # the best YES ask
+    spread   = best_ask - best_bid;
+end
 
 # the whole trade tape of that market: one call, every page
 tape = api(client, MyKalshiGetTradesEndpointModel(

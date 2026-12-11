@@ -7,7 +7,7 @@ Julia 1.9 or later, the `openssl` binary on your `PATH`, and a Kalshi account.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/viv-xy/kalshi-sdk-v.git")
+Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
 ```
 
 ## 2. Make an API key
@@ -106,12 +106,16 @@ minus that price. The handler stacks both ladders into one long table with
 `side`, `price`, and `count`, so the top of book is:
 
 ```julia
-yes_rows = book[book.side .== "yes", :];
-no_rows  = book[book.side .== "no", :];
+yes_prices = book[book.side .== "yes", :price];
+no_prices  = book[book.side .== "no", :price];
 
-best_bid = maximum(yes_rows.price);
-best_ask = 1.0 - maximum(no_rows.price);
-spread   = best_ask - best_bid;
+# a side with no resting orders has no best price, and maximum(...) of an
+# empty column throws, so check both sides first
+if (isempty(yes_prices) == false && isempty(no_prices) == false)
+    best_bid = maximum(yes_prices);          # the best YES bid
+    best_ask = 1.0 - maximum(no_prices);     # the best YES ask
+    spread   = best_ask - best_bid;
+end
 ```
 
 Every price column in this package is in dollars. Kalshi reports a price either
@@ -201,4 +205,4 @@ The statuses worth recognising:
 - `401`: the signature was rejected. A key made for the other environment, or a clock more than a few seconds out.
 - `400`: a parameter was missing or malformed.
 - `404`: the ticker or the order does not exist.
-- `429`: the rate limit. `api` retries this five times with an increasing wait before it throws, so seeing one means the limit was hit hard.
+- `429`: the rate limit. `api` sends the request up to five times, with an increasing wait between the attempts, before it throws, so seeing one means the limit was hit hard.

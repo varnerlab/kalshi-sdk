@@ -98,14 +98,26 @@ Return `value` when it is a price in dollars strictly between zero and one. A
 contract on this exchange pays one dollar or nothing, so every price lies in
 that range, and a price of `42` is a number of cents that was never converted.
 
+The exchange takes a price to four decimal places, so the smallest price is
+`0.0001` and the largest is `0.9999`. A price such as `1.0e-11` is greater than
+zero and would still be sent as `0.0000`, so the check is made on the price as
+the exchange will read it.
+
 ### Throws
-- `ArgumentError`: when `value` is outside the open interval from zero to one.
+- `ArgumentError`: when `value` is outside the open interval from zero to one, or rounds to `0.0000` or to `1.0000`.
 """
 function _assert_price(value::Float64, field::String, model::String)::Float64
 
     if (value <= 0.0 || value >= 1.0)
         throw(ArgumentError("$(model) got $(field) = $(value). A price is in dollars, " *
             "strictly between 0.0 and 1.0: a contract at 42 cents is 0.42, not 42."));
+    end
+
+    # the price in ten-thousandths of a dollar, which is the unit the exchange reads -
+    ten_thousandths = round(value * 10_000.0);
+    if (ten_thousandths < 1.0 || ten_thousandths > 9_999.0)
+        throw(ArgumentError("$(model) got $(field) = $(value). The exchange takes a price " *
+            "to four decimal places, so the smallest price is 0.0001 and the largest is 0.9999."));
     end
 
     return value;
@@ -132,9 +144,11 @@ function _assert_count(value::Float64, field::String, model::String)::Float64
             "contracts and is positive: it is required, and it is not set."));
     end
 
-    # the exchange takes hundredths of a contract, and nothing finer -
+    # the exchange takes hundredths of a contract, and nothing finer. The second
+    # test catches a count such as 1.0e-9, which is within the tolerance of zero
+    # hundredths and would be sent as 0.00 -
     hundredths = value * 100.0;
-    if (isapprox(hundredths, round(hundredths); atol = 1.0e-6) == false)
+    if (isapprox(hundredths, round(hundredths); atol = 1.0e-6) == false || round(hundredths) < 1.0)
         throw(ArgumentError("$(model) got $(field) = $(value). The smallest piece of a " *
             "contract the exchange takes is 0.01, so a count is a multiple of 0.01."));
     end
@@ -377,7 +391,7 @@ status outside the range 200 to 299.
 - `401`: the signature was rejected. Usually a key made for the other environment, or a system clock more than a few seconds out, since the timestamp is part of the signed text.
 - `400`: a parameter was missing or malformed.
 - `404`: the ticker or the order does not exist.
-- `429`: you are over the rate limit. `api` retries this a few times with an increasing wait before it throws.
+- `429`: you are over the rate limit. `api` sends the request up to five times, with an increasing wait between the attempts, before it throws.
 """
 struct KalshiError <: Exception
 
@@ -402,7 +416,9 @@ end
 """
     KalshiSequenceError <: Exception
 
-Thrown by the stream when a sequence number does not follow the one before it.
+Handed to the [`on_sequence_gap`](@ref) callbacks of a stream when a sequence
+number does not follow the one before it. The stream does not throw this error:
+it reports the gap, asks the exchange for a fresh snapshot, and keeps running.
 
 Every websocket message carries a `seq` that counts the messages of one
 subscription. A gap means a message was lost, and the local order book built
@@ -452,8 +468,14 @@ table in [`submit`](@ref) is where the translation is written down.
 Prices are in dollars, as everywhere in this package: a contract at 42 cents is
 `0.42`. Both sides' prices are reported, and they sum to one.
 
+A sell comes back restated as the buy of the other contract. An order placed as
+sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
+`yes_price = 0.42`, and `price = 0.58`. The `price` field is
+therefore the price you named for a buy, and one minus the price you named for a
+sell.
+
 ### Fields
-- `order_id::String`: the identifier the exchange gave the order.
+- `order_id::String`: the identifier the exchange gave the order. Empty when the record carried none.
 - `client_order_id::Union{Missing,String}`: the identifier you gave it, when you gave one.
 - `ticker::Union{Missing,String}`: the market.
 - `outcome_side::Union{Missing,String}`: `"yes"` or `"no"`, the contract this order is positioned for.
@@ -465,7 +487,7 @@ Prices are in dollars, as everywhere in this package: a contract at 42 cents is
 - `remaining_count::Union{Missing,Float64}`: the number still resting.
 - `yes_price::Union{Missing,Float64}`: the order's price for the YES contract, in dollars.
 - `no_price::Union{Missing,Float64}`: the order's price for the NO contract, in dollars. One minus `yes_price`.
-- `price::Union{Missing,Float64}`: the price of the contract you asked for. **Derived, not sent by the exchange:** it is `yes_price` or `no_price`, picked by `outcome_side`, so that a NO order reports the NO price you named rather than its YES restatement.
+- `price::Union{Missing,Float64}`: the price of the `outcome_side` contract. **Derived, not sent by the exchange:** it is `yes_price` when `outcome_side` is `"yes"`, and `no_price` when `outcome_side` is `"no"`. An order placed as buy NO at `0.58` reports `price = 0.58`, not its YES restatement `0.42`.
 - `taker_fill_cost::Union{Missing,Float64}`: what the taker side of the fills cost, in dollars.
 - `maker_fill_cost::Union{Missing,Float64}`: what the maker side of the fills cost, in dollars.
 - `taker_fees::Union{Missing,Float64}`: the fees paid on the taker fills, in dollars.
@@ -567,20 +589,43 @@ mutable struct MyKalshiLimitOrderModel <: AbstractKalshiOrderModel
         reduce_only::Union{Nothing,Bool} = nothing,
         order_group_id::Union{Nothing,String} = nothing)
 
-        _assert_required(ticker, "ticker", "MyKalshiLimitOrderModel");
-        _assert_count(count, "count", "MyKalshiLimitOrderModel");
-        _assert_one_of(action, ["buy", "sell"], "action", "MyKalshiLimitOrderModel");
-        _assert_one_of(side, ["yes", "no"], "side", "MyKalshiLimitOrderModel");
-        _assert_price(price, "price", "MyKalshiLimitOrderModel");
-        _assert_one_of(time_in_force, KALSHI_TIME_IN_FORCE, "time_in_force",
-            "MyKalshiLimitOrderModel");
-        _assert_one_of(self_trade_prevention_type, KALSHI_SELF_TRADE_PREVENTION,
-            "self_trade_prevention_type", "MyKalshiLimitOrderModel");
-
-        return new(ticker, action, side, count, price, time_in_force,
+        order = new(ticker, action, side, count, price, time_in_force,
             self_trade_prevention_type, client_order_id, expiration_time, post_only,
             reduce_only, order_group_id);
+
+        # the checks live in _assert_order, because they run twice: here, and
+        # again when the order is sent -
+        return _assert_order(order);
     end
+end
+
+"""
+    _assert_order(order::MyKalshiLimitOrderModel) -> MyKalshiLimitOrderModel
+
+Return `order` when every required field holds a value the exchange will take.
+
+The constructor calls this function, and so does the code that sends the order.
+The second call matters because the order models are mutable: a field can be
+changed after the constructor checked it, and an order with `price = 42.0` on
+the NO side would otherwise be sent with a price of `-41.0000`.
+
+### Throws
+- `ArgumentError`: when a required field is unset, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, when `count` is not a positive multiple of `0.01`, or when `time_in_force` or `self_trade_prevention_type` is not one of its allowed values.
+"""
+function _assert_order(order::MyKalshiLimitOrderModel)::MyKalshiLimitOrderModel
+
+    model = "MyKalshiLimitOrderModel";
+
+    _assert_required(order.ticker, "ticker", model);
+    _assert_count(order.count, "count", model);
+    _assert_one_of(order.action, ["buy", "sell"], "action", model);
+    _assert_one_of(order.side, ["yes", "no"], "side", model);
+    _assert_price(order.price, "price", model);
+    _assert_one_of(order.time_in_force, KALSHI_TIME_IN_FORCE, "time_in_force", model);
+    _assert_one_of(order.self_trade_prevention_type, KALSHI_SELF_TRADE_PREVENTION,
+        "self_trade_prevention_type", model);
+
+    return order;
 end
 
 """
@@ -644,21 +689,42 @@ mutable struct MyKalshiMarketOrderModel <: AbstractKalshiOrderModel
         reduce_only::Union{Nothing,Bool} = nothing,
         order_group_id::Union{Nothing,String} = nothing)
 
-        _assert_required(ticker, "ticker", "MyKalshiMarketOrderModel");
-        _assert_count(count, "count", "MyKalshiMarketOrderModel");
-        _assert_one_of(action, ["buy", "sell"], "action", "MyKalshiMarketOrderModel");
-        _assert_one_of(side, ["yes", "no"], "side", "MyKalshiMarketOrderModel");
-        _assert_price(price, "price", "MyKalshiMarketOrderModel");
-
-        # only the two that cannot rest: an order that rests is a limit order -
-        _assert_one_of(time_in_force, ["fill_or_kill", "immediate_or_cancel"],
-            "time_in_force", "MyKalshiMarketOrderModel");
-        _assert_one_of(self_trade_prevention_type, KALSHI_SELF_TRADE_PREVENTION,
-            "self_trade_prevention_type", "MyKalshiMarketOrderModel");
-
-        return new(ticker, action, side, count, price, time_in_force,
+        order = new(ticker, action, side, count, price, time_in_force,
             self_trade_prevention_type, client_order_id, reduce_only, order_group_id);
+
+        # the checks live in _assert_order, because they run twice: here, and
+        # again when the order is sent -
+        return _assert_order(order);
     end
+end
+
+"""
+    _assert_order(order::MyKalshiMarketOrderModel) -> MyKalshiMarketOrderModel
+
+Return `order` when every required field holds a value the exchange will take.
+The constructor calls this function, and so does the code that sends the order,
+for the reason given on the [`MyKalshiLimitOrderModel`](@ref) method.
+
+### Throws
+- `ArgumentError`: when a required field is unset, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, when `count` is not a positive multiple of `0.01`, when `time_in_force` is not `"fill_or_kill"` or `"immediate_or_cancel"`, or when `self_trade_prevention_type` is not one of its allowed values.
+"""
+function _assert_order(order::MyKalshiMarketOrderModel)::MyKalshiMarketOrderModel
+
+    model = "MyKalshiMarketOrderModel";
+
+    _assert_required(order.ticker, "ticker", model);
+    _assert_count(order.count, "count", model);
+    _assert_one_of(order.action, ["buy", "sell"], "action", model);
+    _assert_one_of(order.side, ["yes", "no"], "side", model);
+    _assert_price(order.price, "price", model);
+
+    # only the two that cannot rest: an order that rests is a limit order -
+    _assert_one_of(order.time_in_force, ["fill_or_kill", "immediate_or_cancel"],
+        "time_in_force", model);
+    _assert_one_of(order.self_trade_prevention_type, KALSHI_SELF_TRADE_PREVENTION,
+        "self_trade_prevention_type", model);
+
+    return order;
 end
 
 # === THE ORDER MODELS ABOVE HERE ============================================ #
@@ -2024,7 +2090,7 @@ end
     mutable struct MyKalshiCreateOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `POST /portfolio/events/orders` endpoint.
-This endpoint returns places one order and returns it.
+This endpoint places one order and returns it.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `POST` request, and it is never paginated.
@@ -2060,7 +2126,7 @@ end
     mutable struct MyKalshiBatchCreateOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `POST /portfolio/events/orders/batched` endpoint.
-This endpoint returns places several orders in one request.
+This endpoint places several orders in one request.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `POST` request, and it is never paginated.
@@ -2096,10 +2162,11 @@ end
     mutable struct MyKalshiCancelOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `DELETE /portfolio/events/orders/{order_id}` endpoint.
-This endpoint returns cancels one resting order.
+This endpoint cancels one resting order.
 
-This endpoint **writes**. It sends the `payload` field as the JSON body of a
-`DELETE` request, and it is never paginated.
+This endpoint **writes**. It sends a `DELETE` request with no body: the
+`order_id` field goes into the path, and the optional fields go into the query
+string. It is never paginated.
 
 ### Fields
 - `order_id::String`: the identifier the exchange gave the order.
@@ -2139,7 +2206,7 @@ end
     mutable struct MyKalshiBatchCancelOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `DELETE /portfolio/events/orders/batched` endpoint.
-This endpoint returns cancels several resting orders in one request.
+This endpoint cancels several resting orders in one request.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `DELETE` request, and it is never paginated.
@@ -2175,10 +2242,10 @@ end
     mutable struct MyKalshiCancelAllOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `DELETE /portfolio/events/orders` endpoint.
-This endpoint returns cancels every resting order of the account.
+This endpoint cancels every resting order of the account.
 
-This endpoint **writes**. It sends the `payload` field as the JSON body of a
-`DELETE` request, and it is never paginated.
+This endpoint **writes**. It sends a `DELETE` request with no body: the
+optional `subaccount` field goes into the query string. It is never paginated.
 
 ### Fields
 - `subaccount::Union{Nothing,Int64}`: the subaccount to clear, when your account has more than one. Optional; `nothing` leaves it out of the request.
@@ -2202,7 +2269,7 @@ end
     mutable struct MyKalshiAmendOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `POST /portfolio/events/orders/{order_id}/amend` endpoint.
-This endpoint returns changes the price or the size of a resting order.
+This endpoint changes the price or the size of a resting order.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `POST` request, and it is never paginated.
@@ -2244,7 +2311,7 @@ end
     mutable struct MyKalshiDecreaseOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `POST /portfolio/events/orders/{order_id}/decrease` endpoint.
-This endpoint returns reduces the remaining size of a resting order.
+This endpoint reduces the remaining size of a resting order.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `POST` request, and it is never paginated.

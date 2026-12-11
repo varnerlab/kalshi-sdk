@@ -54,7 +54,11 @@ An [`Order`](@ref) therefore comes back reporting both readings:
 - `outcome_side` is the contract the order is positioned for, `"yes"` or `"no"`.
 - `book_side` is where it sits on the YES book, `"bid"` or `"ask"`. These are the same bit: `bid` is `yes`, `ask` is `no`.
 - `yes_price` and `no_price` are both reported, and they sum to one.
-- `price` is **derived, not sent by the exchange.** It is `yes_price` or `no_price` picked by `outcome_side`, so that an order you placed as a NO order reports the NO price you actually named rather than its YES restatement.
+- `price` is **derived, not sent by the exchange.** It is the price of the `outcome_side` contract: `yes_price` when `outcome_side` is `"yes"`, and `no_price` when `outcome_side` is `"no"`. An order placed as buy NO at `0.58` reports `price = 0.58`.
+
+A sell comes back restated as the buy of the other contract. An order placed as
+sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
+`yes_price = 0.42`, and `price = 0.58`.
 
 ## There is no priceless market order
 

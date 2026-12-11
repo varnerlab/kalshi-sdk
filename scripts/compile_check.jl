@@ -74,14 +74,27 @@ for T ∈ endpoint_types
         options = Dict{Symbol,Any}();
         for field ∈ fieldnames(T)
             field_type = fieldtype(T, field);
-            Nothing <: field_type && continue;
-            options[field] = field_type === String ? "TEST" :
-                             field_type === Int64 ? 1 :
-                             field_type === Float64 ? 0.5 :
-                             Dict{String,Any}("k" => "v");
+            if (Nothing <: field_type)
+                continue;
+            end
+
+            # a plausible value of the type the field takes -
+            value = Dict{String,Any}("k" => "v");
+            if (field_type === String)
+                value = "TEST";
+            end
+            if (field_type === Int64)
+                value = 1;
+            end
+            if (field_type === Float64)
+                value = 0.5;
+            end
+            options[field] = value;
         end
         request_url = url(client, T(; options...));
-        occursin("{", request_url) && push!(failures, "$(T): unsubstituted path template");
+        if (occursin("{", request_url) == true)
+            push!(failures, "$(T): unsubstituted path template");
+        end
     catch exception
         push!(failures, "$(T): " * first(sprint(showerror, exception), 90));
     end

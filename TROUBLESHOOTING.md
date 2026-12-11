@@ -127,14 +127,22 @@ itself is malformed.
 
 **Symptom.** A signed request returns `401` with nothing useful in the body.
 
-**Cause.** Usually **clock skew**. The timestamp is inside the signed text
-(`timestamp + METHOD + path`), so a system clock more than a few seconds off the
-exchange produces a signature the exchange computes differently. The second
-candidate is a read-only key being used for a write.
+**Cause.** One of three. **A key made for the other environment**: a key made
+on kalshi.com works on the production host only, and a key made on
+demo.kalshi.co works on the demo host only. The exchange answers such a key with
+`401 authentication_error`. **Clock skew**: the timestamp is inside the signed
+text (`timestamp + METHOD + path`), so a system clock more than a few seconds
+off the exchange produces a signature the exchange computes differently. **A
+read-only key** being used for a write.
 
-**Fix.** Enable NTP. Rung 7 of `scripts/smoke.jl` exists for this: it compares
-the system clock against the exchange's `Date` header and fails with the measured
-skew if it exceeds 10 seconds.
+**Fix.** Rung 13 of `scripts/smoke.jl` reads the balance of the account, which
+is the first request the exchange refuses for a wrong key, and names the host
+the client points at. For the clock, enable NTP: rung 7 compares the system
+clock against the exchange's `Date` header and fails with the measured skew if
+it exceeds 10 seconds.
+
+Rungs 8 to 12 read public data, which the exchange serves whichever key signs
+the request, so twelve passing rungs say nothing about the key (§5.12).
 
 **Design consequence.** Because the timestamp is signed, auth headers must be
 rebuilt for **every** request and for every retry. `_http_call!` re-signs on each
@@ -161,6 +169,10 @@ function rung(body::Function, number::Int, name::String)
 All other `do`-block call sites were then audited (`mktempdir`, `ws_open`, two
 `open` calls) and were correct, since those are stdlib functions whose
 signatures already expect the function first.
+
+The scripts no longer use a `do` block for a rung. Each rung is a named function,
+e.g. `check_openssl()`, and `run_rung(number, name, check)` takes the function as
+its last argument (§5.12).
 
 ### 3.2 Soft-scope warning on an assignment inside a loop
 
@@ -738,8 +750,10 @@ They were on the open-work list unwritten, which meant "record for a day" was a
 build task, not a run task.
 
 **Storage decision, made and worth not relitigating.** Messages are written
-**verbatim** as newline-delimited JSON, one hourly file, gzipped on rotation.
-Nothing is parsed into columns. Arrow versus Parquet was the blocking question
+as newline-delimited JSON, one hourly file, gzipped on rotation. The message
+body is kept whole and nothing is parsed into columns. The line is the parsed
+message written out again, so its key order and spacing are ours and not the
+exchange's. Arrow versus Parquet was the blocking question
 and it is the wrong one to block on: past order books are unrecoverable, so
 every day spent settling a schema is a day permanently lost, while converting
 raw JSONL to Arrow afterwards is an ordinary local transform. Raw capture is the
@@ -769,7 +783,7 @@ is what `update_interval_ms = 100` is for.
 
 - The **event log is flushed on every write and the data log is not.** A crash takes its last buffered messages, which is an accepted loss bounded by the heartbeat interval. The one line that must survive is the event explaining why it died.
 - The **heartbeat is written to a temporary name and moved into place.** A move within a directory is atomic, so the watchdog reads either the old beat or the new one, never a half-written file that looks like a dead recorder.
-- **`kill -INT`, never `kill -9`.** An interrupt closes and compresses the open hour; a hard kill loses the final gzip block.
+- **`kill` or `kill -INT`, never `kill -9`.** A plain kill or an interrupt closes the open hour and hands it to `gzip`. A `kill -9` loses the lines written since the last heartbeat and leaves the open hour as an uncompressed `.jsonl` file, which the next run in the same hour appends to. How the clean shutdown works, and the two ways it did not, are in §5.12.
 
 **The watchdog distinguishes finished from dead**, which took a second pass.
 Its first version reported a cleanly stopped recorder as `UNHEALTHY` with two
@@ -792,6 +806,70 @@ Also from those pages, and worth knowing before building the book:
 - **A repeated `subscribe` does not resynchronise.** It is applied to the existing `sid` and returns no `subscribed` and no snapshot. The two documented recoveries are `get_snapshot`, or `unsubscribe` → wait for `unsubscribed` → `subscribe`.
 - "Always replace your local book with a received snapshot before applying subsequent deltas for that market."
 - A snapshot includes every change with a `clock` at or below its own; deltas after it on that connection have higher clocks. Under conflation (`update_interval_ms` of 100 or 1000) `clock` can decrease, so gap logic stays `seq`-based.
+
+### 5.12 The review of 2026-12-11: what the demo exchange and a local server turned up
+
+Every source file was read, and each claim was checked against the demo exchange
+(read-only) or against a server on this machine. Each bug in this section has a
+test in `test/runtests.jl` that failed before the fix. The tests that run the
+stream and `api(...)` against a local server are new, and they are the reason
+several of these bugs were found at all: the earlier tests called the helpers
+one at a time and never ran the connection loop.
+
+**Handlers that returned nothing, and looked healthy.**
+
+- **The order book handler returned no rows for every market.** The REST response is now `{"orderbook_fp": {"yes_dollars": [...], "no_dollars": [...]}}`, and the handler looked under `orderbook` only. Rung 10 of the smoke test accepted the empty table as "normal for a quiet market", which is §6 rule 10 again. The `_orderbook_ladder` function now tries each spelling the exchange has used, and rung 10 fails when a market that quotes a bid returns no levels.
+- **The batch and event candlestick handlers returned no rows, and the single-market handler left `ticker` missing.** The three endpoints wrap their candlesticks three different ways. The `_candlestick_groups` function reads all three.
+- **The balance handler had an `available_balance` column the exchange does not send.** The columns are now `balance` and `portfolio_value`.
+- **Timestamps lost their milliseconds, and a timestamp that did not parse threw.** The exchange sends microseconds, e.g. `2026-12-11T12:52:29.618388Z`. The `_as_datetime` function now keeps the milliseconds, moves an offset to UTC, and returns `missing` for text that is not a timestamp.
+
+**The recorder could destroy data.**
+
+- **A recorder stopped and started again inside one hour replaced the archive of the first run.** Both runs wrote `<label>-<hour>.jsonl`, and `gzip -f` compressed the second file over the first archive. The `gzip` command now runs without `-f`, and a run that finds an archive for its hour writes `<label>-<hour>-part2.jsonl`.
+- **An interrupt (`Ctrl-C`) did not close the recording.** Julia ends a script on an interrupt without running any `catch` block, so the `catch` for `InterruptException` in `record!` only ever ran in the REPL. Two fixes were tried and failed, and both are worth knowing:
+  1. A call to `Base.exit_on_sigint(false)` turns the interrupt into an exception, but Julia throws that exception into **whichever task is running**. When it landed inside HTTP.jl, the stream hung and the recorder ran on, deaf.
+  2. An `atexit` function that called `stop!(recorder)` deadlocked. Julia runs an `atexit` function on top of the task the signal interrupted, so waiting for the task of the stream never ended, and the wait let the record loop wake into a half-closed recorder.
+
+  What works: an `atexit` function that **only closes files and waits for nothing** (`_stop_at_exit!`). The same function runs on a plain `kill`, which the old code did not handle at all. A hangup signal still ends Julia with no shutdown, hence `nohup`.
+- **An empty snapshot was logged as `market_settled`.** An empty snapshot also arrives for a market nobody has an order in. The event is now `empty_snapshot`, and its note says how to tell the two causes apart.
+- **A recorder whose key was refused kept running.** The process stayed alive, the heartbeat stayed fresh, and nothing was recorded. The `record!` function now writes `stream_failed`, closes the files, and throws. The watchdog reported such a run as `HEALTHY`, because the run did write `stopped`; it now reads the events of the last run for a failure.
+
+**The stream.**
+
+- **A refused key reconnected forever.** HTTP.jl does not hand back the error that ended a connection. It wraps the error in an `HTTP.Exceptions.RequestError`, so `isa(exception, KalshiError)` was never true, and the status of a refused handshake is on `exception.request.response`, not on the error. The `_root_cause` and `_handshake_status` functions read both. A `401` or `403` at the handshake, an authentication error message, and a key that cannot sign now stop the stream, and the reason is in `stream.failure`.
+- **A connection the exchange closed normally was reopened at once, 294 times in 4 seconds.** HTTP.jl reports a normal close by returning, with no error, and the wait before a reconnect sat in the `catch` block. The wait now follows every ended connection, and goes back to one second only after a connection has delivered a message.
+- **A call to `stop!` waited out the reconnect delay**, up to 30 seconds. The delay is now made of sleeps of a tenth of a second.
+- **A live `subscribe!` with a new channel and a new market subscribed only that channel on that market.** The `_subscription_plan` function sends the new channels on every market and the existing channels on the new markets.
+
+**Trading.** None of this was sent to an exchange: no order was placed during the review.
+
+- **A legacy order record for a sell was read as a buy.** The `_order_from` function copied the deprecated `side` and ignored `action`, so `amend` on such an order would have turned the sell into a buy. The `_legacy_outcome_side` function reads both.
+- **An order edited after it was built was sent unchecked.** The order models are mutable. A NO order edited to `price = 42.0` went out as `-41.0000`. The `_order_payload` function now runs the checks of the constructor again.
+- **A price of `1.0e-11` passed the check and was sent as `0.0000`**, and a count of `1.0e-9` as `0.00`.
+
+**Requests.**
+
+- **A cursor the exchange repeats would page forever.** The `api(...)` function now throws when a cursor comes back a second time.
+- **A redirect was followed with the signature in its headers.** The request now passes `redirect = false`.
+- **Merged `Dict` pages kept the cursor of a page already read**, and a handler that returned anything but a table, a `Dict`, or a `Vector` failed with a `MethodError` after every page had been downloaded.
+
+**The smoke test passed 12 of 12 with a key the exchange refuses.** Every rung read public data. Rung 13 reads the balance (§2.4).
+
+**A second pass over the fixes themselves** found these, each with a test:
+
+- **The exit function left the last heartbeat saying `running = true`**, so after a plain `kill` the watchdog would in time report a recorder that died. The exit function now writes the heartbeat first.
+- **A call to `stop!(stream)` never returned when the server accepted the connection and then said nothing.** The task of the stream sits inside the connection attempt, where nothing can end it. The `stop!` function now waits five seconds at most, and `start!` refuses to run a second loop until the old task has ended. The same refusal covers `stop!` then `start!` from inside a callback, which without it made 129 connections in 2.5 seconds.
+- **A call to `stop!(recorder)` from another task made `record!` throw** "the stream stopped without reporting an error". The record loop now checks `recorder.running` when it wakes.
+- **A run killed in the middle of a write left a line with no end, and the next run in that hour joined its first line onto the torn one.** The `_open_hour!` function now starts on a new line.
+- **A repeated cursor on the last page that `max_pages` allows was handed back as the place to resume from**, and the cursor a download resumed from was not counted as followed.
+- **An interrupt while `openssl` signed was reported as a bad key.**
+- **Rung 10 of `scripts/stream_check.jl` compared missing messages with gap callbacks.** One jump that skips two messages is one callback, so the rung now counts jumps.
+
+**Verified after the fixes.** The offline suite passes, 949 assertions. On the demo exchange: `scripts/smoke.jl` passes 13 of 13 and reads a live price level; the order book and all three candlestick handlers return rows with the ticker filled; `scripts/stream_check.jl` passes 13 of 13 with a 40-second watch, including an induced gap and a dropped connection that healed in 1.8 seconds.
+
+**Not fixed.** A live `subscribe!` that the exchange rejects leaves the new ticker in `stream.market_tickers`, so a second `subscribe!` with the same ticker sends nothing until the next reconnect. The `_assert_count` check rejects a count above roughly 100 million contracts that has hundredths, because the check multiplies by 100 in `Float64`.
+
+**Not verified.** The `scripts/capture_fixtures.jl` script was edited and parses, and was not run. The code of the authentication error message on the websocket, `9`, is our reading of Kalshi's table and has not been seen on a live connection.
 
 ---
 
@@ -830,6 +908,14 @@ Also from those pages, and worth knowing before building the book:
     6,600 messages had looked like evidence the recovery worked, when it was
     only evidence that recovery had never been needed. Any recovery path worth
     having is worth triggering deliberately.
+12. **Test the loop, not only its helpers.** Most of §5.12 was invisible to
+    tests that called `_dispatch_message!` or `_open_hour!` one at a time. A
+    server on this machine (`HTTP.serve!`, `HTTP.WebSockets.listen!`) costs a
+    few lines and runs the real connection loop, the real pagination loop, and
+    the real shutdown.
+13. **An empty table is a result to explain, not a pass.** The order book
+    handler returned no rows for months, and the smoke test called that normal.
+    When a check can pass on nothing, give it a case where nothing is wrong.
 
 ---
 
@@ -863,8 +949,12 @@ Also from those pages, and worth knowing before building the book:
   None of that proves the exchange agrees. The check that settles it: submit a
   1-contract `buy`/`no` limit at a price that cannot fill, and confirm the
   returned `Order` has `book_side == "ask"` and the YES price the §4.4 table
-  predicts. Do this on demo first, and note that `conf/Configuration.toml` is
-  production by default.
+  predicts. Do this on demo first, and check `base_url` in
+  `conf/Configuration.toml` before you do: the template names the demo host.
+  The same order would settle two more things §5.12 left open: what a sell
+  comes back as, and what the batch create response wraps each order in.
+  `_orders_handler` reads each entry of a batch response as an order record,
+  and that shape has not been seen.
 - **[open] The repository is not under git** (§5.7). No diff, no undo, no
   blame. It also blocks the real Documenter build (§5.6).
 - **CLOSED: the gap-recovery path.** Forced deliberately and now verified live
@@ -879,9 +969,10 @@ Also from those pages, and worth knowing before building the book:
   turned up §5.10, a credential leak into the log on every disconnect, now
   fixed. Guarded by rung 12 of `scripts/stream_check.jl`.
 
-  Still unexercised is a **reconnect storm** — a flapping connection, or the
-  exchange refusing the reconnect — where the exponential backoff and its 30 s
-  ceiling are the behaviour under test rather than the single happy reconnect.
+  A **reconnect storm** is now exercised offline, against a server on this
+  machine (§5.12): a connection that is closed as soon as it opens is retried
+  after one second, then two, and a refused key stops the stream. The 30 s
+  ceiling itself has not been waited out in a test.
 - **[open] Fixture capture has never been run to completion**, so the list of
   all-`missing` columns it would warn about is unknown. That list is the fastest
   way to find remaining instances of §4.1.

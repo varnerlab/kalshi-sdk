@@ -11,7 +11,7 @@ Documentation: see `docs/` — build it with the instructions at the bottom of t
 
 ```julia
 using Pkg
-Pkg.add(url = "https://varnerlab.github.io/kalshi-sdk.git")
+Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
 ```
 
 Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs the
@@ -63,8 +63,16 @@ client = load_client();
 book = api(client, MyKalshiGetMarketOrderbookEndpointModel(
     ticker = "KXBTCD-26DEC31-T100000", depth = 10));
 
-best_bid = maximum(book[book.side .== "yes", :price]);
-best_ask = 1.0 - maximum(book[book.side .== "no", :price]);
+yes_prices = book[book.side .== "yes", :price];
+no_prices  = book[book.side .== "no", :price];
+
+# a side with no resting orders has no best price, and maximum(...) of an
+# empty column throws, so check both sides first
+if (isempty(yes_prices) == false && isempty(no_prices) == false)
+    best_bid = maximum(yes_prices);          # the best YES bid
+    best_ask = 1.0 - maximum(no_prices);     # the best YES ask
+    spread   = best_ask - best_bid;
+end
 ```
 
 `url(client, model)` gives the request URL on its own, which is what you look at
@@ -155,9 +163,10 @@ verbs; a read-only API key cannot drive any of them.
 price, because selling YES and buying NO are the same trade. The package
 translates in one place, and the returned order reports both readings —
 `outcome_side` for the contract you hold, `book_side` for where it sits on the
-YES book, and `price` restated back into the contract you asked for. One
+YES book, and `price` for the price of the `outcome_side` contract. One
 consequence to internalise: buying NO at `0.58` and selling YES at `0.42` are
-indistinguishable to the exchange.
+indistinguishable to the exchange, so an order placed as sell YES at `0.42`
+comes back with `outcome_side = "no"` and `price = 0.58`.
 
 ## Streaming
 
@@ -170,13 +179,17 @@ you record it.
 stream = connect_market_stream(client;
     channels = ["orderbook_delta", "trade"], market_tickers = [ticker]);
 
-on_orderbook_snapshot(stream, event -> write_snapshot(event));
-on_orderbook_delta(stream, event -> write_delta(event));
-on_sequence_gap(stream, gap -> write_gap(gap));
+on_orderbook_snapshot(stream, event -> println("snapshot  ", event["msg"]["market_ticker"]));
+on_orderbook_delta(stream, event -> println("delta     ", event["msg"]));
+on_sequence_gap(stream, gap -> println("gap on ", gap.channel, ": expected ",
+    gap.expected, ", received ", gap.received));
 
 start!(stream);
-wait(stream);
+wait(stream);          # blocks until stop!(stream), or until the stream fails
 ```
+
+The stream reconnects on its own after a dropped connection. A key that the
+exchange refuses stops the stream, and `wait(stream)` then throws.
 
 Every message carries a `seq` counting the messages of one subscription. A gap
 means the local book is wrong from that point on, silently, because each later

@@ -118,6 +118,145 @@ function _orders_dataframe(records::Array{Any,1})::DataFrame
     );
 end
 
+"""
+    _orderbook_ladder(response_dict::Dict, side::String) -> Tuple{Array{Any,1},Bool}
+
+Find the price levels of one side of an order book in a response. Returns the
+levels, and `true` when the price of each level is in dollars or `false` when
+it is in integer cents.
+
+The exchange has spelled the order book more than one way, so the spellings are
+tried in order, newest first, and the first one that holds an array is used:
+
+| wrapper key | ladder key | price unit | where it comes from |
+| --- | --- | --- | --- |
+| `orderbook_fp` | `yes_dollars`, `no_dollars` | dollars | the REST response of the demo exchange, read on 2026-12-11 |
+| `orderbook` | `yes_dollars_fp`, `no_dollars_fp` | dollars | the spelling of the websocket snapshot |
+| `orderbook` | `yes_dollars`, `no_dollars` | dollars | an older REST response |
+| `orderbook` | `yes`, `no` | cents | the oldest REST response |
+
+A ladder that is present but `null` is skipped, so a response that carries a
+`null` dollars ladder beside a cents ladder is read from the cents ladder.
+
+### Arguments
+- `response_dict::Dict`: the parsed response body.
+- `side::String`: `"yes"` or `"no"`.
+
+### Returns
+- `Tuple{Array{Any,1},Bool}`: the levels of the ladder, and whether their prices are in dollars. The levels are empty when no spelling matched.
+"""
+function _orderbook_ladder(response_dict::Dict, side::String)::Tuple{Array{Any,1},Bool}
+
+    # each row is: the key of the wrapper, the key of the ladder inside the
+    # wrapper, and whether the prices of that ladder are in dollars -
+    spellings = [
+        ("orderbook_fp", "$(side)_dollars", true),
+        ("orderbook", "$(side)_dollars_fp", true),
+        ("orderbook", "$(side)_dollars", true),
+        ("orderbook", side, false),
+    ];
+
+    for (wrapper_key, ladder_key, in_dollars) ∈ spellings
+
+        wrapper = _nested(response_dict, wrapper_key);
+        levels = _field(wrapper, ladder_key, nothing);
+        if (isa(levels, AbstractArray) == true)
+            return (collect(Any, levels), in_dollars);
+        end
+    end
+
+    # no spelling matched, which is an empty ladder -
+    return (Array{Any,1}(), true);
+end
+
+"""
+    _candlestick_groups(response_dict::Dict) -> Array{Tuple{Union{Missing,String},Array{Any,1}},1}
+
+Pair each market of a candlestick response with the list of its candlesticks.
+
+The three candlestick endpoints wrap the same candlestick record three ways.
+The spellings in this table were read from the demo exchange on 2026-12-11:
+
+- One market: `{"ticker": "M1", "candlesticks": [...]}`. The ticker is on the response, not on each candlestick.
+- The batch endpoint: `{"markets": [{"market_ticker": "M1", "candlesticks": [...]}, ...]}`.
+- The event endpoint: `{"market_tickers": ["M1", "M2"], "market_candlesticks": [[...], [...]]}`. The two arrays are parallel: the first list of candlesticks belongs to the first ticker.
+
+### Arguments
+- `response_dict::Dict`: the parsed response body.
+
+### Returns
+- One `(ticker, candlesticks)` pair per market, in the order of the response. A market with no candlesticks has an empty list, and the ticker is `missing` when the response names none.
+"""
+function _candlestick_groups(response_dict::Dict)::Array{Tuple{Union{Missing,String},Array{Any,1}},1}
+
+    groups = Array{Tuple{Union{Missing,String},Array{Any,1}},1}();
+
+    # the batch endpoint: one object per market under "markets" -
+    if (haskey(response_dict, "markets") == true)
+
+        for market ∈ _records(response_dict, "markets")
+
+            if (isa(market, Dict) == false)
+                continue;
+            end
+
+            ticker = _as_string(_field(market, "market_ticker"));
+            push!(groups, (ticker, _records(market, "candlesticks")));
+        end
+
+        return groups;
+    end
+
+    # the event endpoint: a list of tickers, and a list of lists beside it -
+    if (haskey(response_dict, "market_candlesticks") == true)
+
+        tickers = _records(response_dict, "market_tickers");
+        lists = _records(response_dict, "market_candlesticks");
+        for (index, list) ∈ enumerate(lists)
+
+            if (isa(list, AbstractArray) == false)
+                continue;
+            end
+
+            # the ticker at the same position, when the response has one there -
+            ticker = missing;
+            if (index <= length(tickers) && isa(tickers[index], String) == true)
+                ticker = tickers[index];
+            end
+
+            push!(groups, (ticker, collect(Any, list)));
+        end
+
+        return groups;
+    end
+
+    # an older spelling of the batch response: a list under "candlesticks"
+    # whose entries each hold the ticker and the candlesticks of one market.
+    # An entry that has a "candlesticks" list of its own is such a market -
+    entries = _records(response_dict, "candlesticks");
+    for entry ∈ entries
+
+        if (isa(entry, Dict) == false || isa(get(entry, "candlesticks", nothing), AbstractArray) == false)
+            continue;
+        end
+
+        ticker = _as_string(_field(entry, "ticker"));
+        if (ismissing(ticker) == true)
+            ticker = _as_string(_field(entry, "market_ticker"));
+        end
+        push!(groups, (ticker, _records(entry, "candlesticks")));
+    end
+    if (isempty(groups) == false)
+        return groups;
+    end
+
+    # one market: the ticker and the candlesticks are both at the top -
+    ticker = _as_string(_field(response_dict, "ticker"));
+    push!(groups, (ticker, entries));
+
+    return groups;
+end
+
 # --- the default handler: one method per endpoint type, so api(client, model)
 # returns the table that fits the endpoint without a handler keyword ---
 
@@ -197,7 +336,8 @@ ladders stacked into one long table, which is the shape that `groupby` and a
 join read most easily.
 
 The best YES bid is therefore `maximum(price)` over the YES rows, and the best
-YES ask is `1 - maximum(price)` over the NO rows.
+YES ask is `1 - maximum(price)` over the NO rows. A side with no resting orders
+has no rows, and `maximum` of an empty column throws, so check for rows first.
 
 ### Arguments
 - `model::Type{T}`: the endpoint model type.
@@ -216,8 +356,16 @@ YES ask is `1 - maximum(price)` over the NO rows.
 ```julia
 book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = ticker));
 
-best_bid = maximum(book[book.side .== "yes", :price]);
-best_ask = 1.0 - maximum(book[book.side .== "no", :price]);
+yes_prices = book[book.side .== "yes", :price];
+no_prices  = book[book.side .== "no", :price];
+
+# a side with no resting orders has no best price, and maximum(...) of an
+# empty column throws, so check both sides first
+if (isempty(yes_prices) == false && isempty(no_prices) == false)
+    best_bid = maximum(yes_prices);          # the best YES bid
+    best_ask = 1.0 - maximum(no_prices);     # the best YES ask
+    spread   = best_ask - best_bid;
+end
 ```
 """
 function process_orderbook_response_dataframe(model::Type{T},
@@ -228,25 +376,11 @@ function process_orderbook_response_dataframe(model::Type{T},
     prices = Array{Float64,1}();
     counts = Array{Float64,1}();
 
-    # parse the response. The ladders sit under the "orderbook" key -
+    # parse the response, and read the YES ladder and then the NO ladder -
     response_dict = JSON.parse(response);
-    orderbook = _nested(response_dict, "orderbook");
+    for side ∈ ["yes", "no"]
 
-    # Kalshi spells each ladder two ways: "yes" holds [cents, count] pairs, and
-    # "yes_dollars_fp" holds [dollars, count] pairs as decimal strings. We read
-    # whichever the response carries, and report dollars either way -
-    for (side, cents_key, dollars_key) ∈ [("yes", "yes", "yes_dollars_fp"),
-                                          ("no", "no", "no_dollars_fp")]
-
-        in_dollars = haskey(orderbook, dollars_key);
-        levels = in_dollars == true ? _field(orderbook, dollars_key, nothing) :
-                                      _field(orderbook, cents_key, nothing);
-
-        if (isnothing(levels) == true || ismissing(levels) == true ||
-            isa(levels, AbstractArray) == false)
-            continue;
-        end
-
+        levels, in_dollars = _orderbook_ladder(response_dict, side);
         for level ∈ levels
 
             # each level is a two element array: the price, then the resting size -
@@ -260,8 +394,13 @@ function process_orderbook_response_dataframe(model::Type{T},
                 continue;
             end
 
+            # a ladder in cents is converted, so the price column is always dollars -
+            if (in_dollars == false)
+                price = price / 100.0;
+            end
+
             push!(sides, side);
-            push!(prices, in_dollars == true ? price : price / 100.0);
+            push!(prices, price);
             push!(counts, count);
         end
     end
@@ -325,10 +464,12 @@ end
 Process the response of any of the candlestick endpoints.
 
 A candlestick record nests its prices one level down, under the `price`,
-`yes_bid`, and `yes_ask` keys. This flattens the open, high, low, and close of
-the traded price, and the close of each side of the book, into columns. The
-batch endpoint nests a list of candlesticks under each market, and both shapes
-land in the same table.
+`yes_bid`, and `yes_ask` keys. This handler flattens the open, high, low, and
+close of the traded price, and the close of each side of the book, into columns.
+
+The three candlestick endpoints wrap the records differently: one market, a
+batch of markets, and the markets of one event. All three land in the same
+table, and the `ticker` column says which market each row belongs to.
 
 ### Arguments
 - `model::Type{T}`: the endpoint model type.
@@ -357,51 +498,39 @@ function process_candlesticks_response_dataframe(model::Type{T},
 
     response_dict = JSON.parse(response);
 
-    # flatten the single market shape and the batch shape into one list -
-    candlestick_records = Array{Tuple{Union{Missing,String},Dict},1}();
-    for record ∈ _records(response_dict, "candlesticks")
+    # one group per market, whichever of the three shapes the response has -
+    for (ticker_of_group, candlesticks) ∈ _candlestick_groups(response_dict)
 
-        if (isa(record, Dict) == false)
-            continue;
-        end
+        for candlestick ∈ candlesticks
 
-        # the batch shape: a market ticker, and its own list of candlesticks -
-        nested = _records(record, "candlesticks");
-        if (isempty(nested) == false)
-
-            ticker_of_group = _as_string(_field(record, "ticker"));
-            for candlestick ∈ nested
-                if (isa(candlestick, Dict) == true)
-                    push!(candlestick_records, (ticker_of_group, candlestick));
-                end
+            if (isa(candlestick, Dict) == false)
+                continue;
             end
 
-            continue;
+            # the prices sit one level down, under these three keys -
+            price = _nested(candlestick, "price");
+            yes_bid = _nested(candlestick, "yes_bid");
+            yes_ask = _nested(candlestick, "yes_ask");
+
+            # the end of the interval, as the exchange sent it and as a DateTime -
+            timestamp = _as_int(_field(candlestick, "end_period_ts"));
+            end_period = missing;
+            if (ismissing(timestamp) == false)
+                end_period = unix2datetime(timestamp);
+            end
+
+            push!(tickers, ticker_of_group);
+            push!(end_period_timestamps, timestamp);
+            push!(end_periods, end_period);
+            push!(opens, _dollars_from(price, "open", "open_dollars"));
+            push!(highs, _dollars_from(price, "high", "high_dollars"));
+            push!(lows, _dollars_from(price, "low", "low_dollars"));
+            push!(closes, _dollars_from(price, "close", "close_dollars"));
+            push!(yes_bid_closes, _dollars_from(yes_bid, "close", "close_dollars"));
+            push!(yes_ask_closes, _dollars_from(yes_ask, "close", "close_dollars"));
+            push!(volumes, _count_from(candlestick, "volume", "volume_fp"));
+            push!(open_interests, _count_from(candlestick, "open_interest", "open_interest_fp"));
         end
-
-        # the single market shape: the record is the candlestick -
-        push!(candlestick_records, (_as_string(_field(record, "ticker")), record));
-    end
-
-    for (ticker_of_record, candlestick) ∈ candlestick_records
-
-        price = _nested(candlestick, "price");
-        yes_bid = _nested(candlestick, "yes_bid");
-        yes_ask = _nested(candlestick, "yes_ask");
-
-        timestamp = _as_int(_field(candlestick, "end_period_ts"));
-
-        push!(tickers, ticker_of_record);
-        push!(end_period_timestamps, timestamp);
-        push!(end_periods, ismissing(timestamp) == true ? missing : unix2datetime(timestamp));
-        push!(opens, _dollars_from(price, "open", "open_dollars"));
-        push!(highs, _dollars_from(price, "high", "high_dollars"));
-        push!(lows, _dollars_from(price, "low", "low_dollars"));
-        push!(closes, _dollars_from(price, "close", "close_dollars"));
-        push!(yes_bid_closes, _dollars_from(yes_bid, "close", "close_dollars"));
-        push!(yes_ask_closes, _dollars_from(yes_ask, "close", "close_dollars"));
-        push!(volumes, _count_from(candlestick, "volume", "volume_fp"));
-        push!(open_interests, _count_from(candlestick, "open_interest", "open_interest_fp"));
     end
 
     return DataFrame(ticker = tickers, end_period_ts = end_period_timestamps,
@@ -562,10 +691,16 @@ order endpoint.
 - `response::String`: the JSON response body.
 
 ### Returns
-- `DataFrame`: one row per order, with the columns `order_id`,
-  `client_order_id`, `ticker`, `action`, `side`, `order_type`, `status`,
-  `price`, `count`, `remaining_count`, and `created_time`. `price` is the limit
-  price in dollars, taken from whichever side the order was placed on.
+- `DataFrame`: one row per order. The twenty columns are the twenty fields of an [`Order`](@ref), under the same names and in the same order:
+    - `order_id`, `client_order_id`, `ticker`: the identifiers and the market.
+    - `outcome_side`, `book_side`: the contract the order is positioned for, `"yes"` or `"no"`, and the side of the YES book the order sits on, `"bid"` or `"ask"`.
+    - `order_type`, `status`: e.g. `"limit"` and `"resting"`.
+    - `initial_count`, `fill_count`, `remaining_count`: numbers of contracts.
+    - `yes_price`, `no_price`, `price`: prices in dollars. `price` is the price of the `outcome_side` contract.
+    - `taker_fill_cost`, `maker_fill_cost`, `taker_fees`, `maker_fees`: dollars.
+    - `created_time`, `last_update_time`, `expiration_time`: `DateTime` values in UTC.
+
+  A value the exchange did not send is `missing`.
 """
 function process_orders_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
@@ -698,27 +833,33 @@ Process the response of the `portfolio/balance` endpoint.
 - `response::String`: the JSON response body.
 
 ### Returns
-- `DataFrame`: a one row table with the columns `balance` and
-  `available_balance`, both in dollars.
+- `DataFrame`: a one row table with two columns, both in dollars:
+    - `balance::Float64`: the cash in the account.
+    - `portfolio_value::Float64`: the value of the open positions.
 """
 function process_balance_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
 
     response_dict = JSON.parse(response);
 
-    return DataFrame(
-        balance = [_dollars_from(response_dict, "balance", "balance_dollars")],
-        available_balance = [_dollars_from(response_dict, "available_balance",
-            "available_balance_dollars")]);
+    balance = _dollars_from(response_dict, "balance", "balance_dollars");
+    portfolio_value = _dollars_from(response_dict, "portfolio_value",
+        "portfolio_value_dollars");
+
+    return DataFrame(balance = [balance], portfolio_value = [portfolio_value]);
 end
 
 """
     process_generic_response_dataframe(model::Type{T}, response::String) -> DataFrame where T <: AbstractKalshiEndpointModel
 
 Process the response of any endpoint that has no handler of its own. Finds the
-largest collection in the response and returns one row per record, with a column
-for every key that appears. A nested object or array is kept as its JSON text,
-so nothing in the response is discarded.
+longest list of records in the response and returns one row per record, with a
+column for every key that appears in any record. The columns are in the order of
+their names. A nested object or array is kept as its JSON text, so nothing in
+the response is discarded.
+
+A list of plain values, such as a list of tags, holds no records. A response
+with no list of records is read as one record, and gives a table of one row.
 
 This is the fallback of [`api`](@ref), and the handler to read an endpoint with
 while you are working out what it sends. When you know which fields you want,
@@ -730,60 +871,58 @@ they document what the endpoint gives you.
 - `response::String`: the JSON response body.
 
 ### Returns
-- `DataFrame`: one row per record of the largest collection in the response, or
-  a one row table when the response holds a single object.
+- `DataFrame`: one row per record of the longest list of records in the response, or a table of one row when the response holds no such list. A key that a record lacks is `missing` in the row of that record.
 """
 function process_generic_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
 
     response_dict = JSON.parse(response);
 
-    # find the collection: the longest array of objects in the response -
+    # find the collection: the longest list of records in the response. A list
+    # of plain values, e.g. of tags, holds no records and is passed over. The
+    # keys are visited in sorted order, so two lists of one length always give
+    # the same answer -
     records = Array{Any,1}();
     for key ∈ sort(collect(keys(response_dict)))
 
-        candidate = _records(response_dict, key);
+        candidate = Array{Any,1}();
+        for item ∈ _records(response_dict, key)
+            if (isa(item, Dict) == true)
+                push!(candidate, item);
+            end
+        end
+
         if (length(candidate) > length(records))
             records = candidate;
         end
     end
 
-    # no collection? then this is a single object response -
+    # no list of records? then the response itself is the one record -
     if (isempty(records) == true)
         records = Any[_unwrap_single_object(response_dict)];
     end
 
-    # the union of the keys across the records, in first seen order -
-    columns = Array{Symbol,1}();
+    # the union of the keys across the records, sorted by name. A Dict hands
+    # back its keys in no particular order, so the sort is what makes the
+    # columns come out in the same order on every call -
+    names_seen = Set{String}();
     for record ∈ records
-
-        if (isa(record, Dict) == false)
-            continue;
-        end
-
-        for key ∈ keys(record)
-
-            column = Symbol(key);
-            if (in(column, columns) == false)
-                push!(columns, column);
-            end
-        end
+        union!(names_seen, keys(record));
     end
+    column_names = sort(collect(names_seen));
 
-    # build the table one row at a time, filling an absent key with missing -
+    # build the table one column at a time, filling an absent key with missing -
     dataframe = DataFrame();
-    for record ∈ records
+    for name ∈ column_names
 
-        if (isa(record, Dict) == false)
-            continue;
+        values = Any[];
+        for record ∈ records
+            push!(values, _scalarize(get(record, name, missing)));
         end
 
-        row = Dict{Symbol,Any}();
-        for column ∈ columns
-            row[column] = _scalarize(get(record, String(column), missing));
-        end
-
-        push!(dataframe, row; cols = :union);
+        # the comprehension gives the column the narrowest type that holds all
+        # of its values, e.g. Int64, where values itself is a Vector{Any} -
+        dataframe[!, Symbol(name)] = [value for value ∈ values];
     end
 
     return dataframe;
