@@ -38,8 +38,8 @@ using KalshiSDK
 client = load_client();
 
 # the order book of one market, as a table of price levels
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(
-    ticker = "KXBTCD-26DEC31-T100000", depth = 10));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (
+    ticker = "KXBTCD-26DEC31-T100000", depth = 10)));
 
 yes_prices = book[book.side .== "yes", :price];
 no_prices  = book[book.side .== "no", :price];
@@ -53,8 +53,8 @@ if (isempty(yes_prices) == false && isempty(no_prices) == false)
 end
 
 # the whole trade tape of that market: one call, every page
-tape = api(client, MyKalshiGetTradesEndpointModel(
-    ticker = "KXBTCD-26DEC31-T100000", limit = 1000));
+tape = api(client, build(MyKalshiGetTradesEndpointModel, (
+    ticker = "KXBTCD-26DEC31-T100000", limit = 1000)));
 ```
 
 ## On order books

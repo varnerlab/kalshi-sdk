@@ -104,24 +104,51 @@ function logged_events(directory::String)::Vector{Any}
     return events;
 end
 
-# a plausible value for each required field of a model, so we can build one -
+# a request body that the exchange would read, for each endpoint that sends one -
+const ORDER_BODY = Dict{String,Any}("ticker" => "M1", "side" => "bid", "count" => "1.00",
+    "price" => "0.4200", "time_in_force" => "good_till_canceled",
+    "self_trade_prevention_type" => "taker_at_cross");
+const REQUEST_BODIES = Dict{Any,Dict{String,Any}}(
+    MyKalshiCreateOrderEndpointModel => ORDER_BODY,
+    MyKalshiBatchCreateOrdersEndpointModel => Dict{String,Any}("orders" => [ORDER_BODY]),
+    MyKalshiBatchCancelOrdersEndpointModel => Dict{String,Any}("orders" => [Dict("order_id" => "O1")]),
+    MyKalshiAmendOrderEndpointModel => Dict{String,Any}("ticker" => "M1", "side" => "bid",
+        "count" => "1.00"),
+    MyKalshiDecreaseOrderEndpointModel => Dict{String,Any}("reduce_by" => "1.00"));
+
+# build a model of type T from a plausible value for each of its required fields -
 function build_with_required_fields(T::Type)
 
-    options = Dict{Symbol,Any}();
+    data = Dict{Symbol,Any}();
     for field ∈ fieldnames(T)
 
         field_type = fieldtype(T, field);
         if (Nothing <: field_type)
-            continue;   # optional, leave it unset
+            continue;   # optional, leave it out
         end
 
-        options[field] = field_type === String ? "TEST" :
-                         field_type === Int64 ? 1 :
-                         field_type === Float64 ? 0.5 :
-                         Dict{String,Any}("key" => "value");
+        if (field_type === String)
+            data[field] = "TEST";
+        elseif (field_type === Int64)
+            data[field] = 1;
+        else
+            data[field] = REQUEST_BODIES[T];
+        end
     end
 
-    return T(; options...);
+    return build(T, (; data...));
+end
+
+# the message of the error that `body` throws, or "" when it throws nothing -
+function error_message(body::Function)::String
+
+    try
+        body();
+    catch exception
+        return sprint(showerror, exception);
+    end
+
+    return "";
 end
 
 # One method per branch of the hierarchy, to show that dispatching on a branch
@@ -162,10 +189,10 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         # the point of the hierarchy: one method covers a whole domain.
         # These are defined at the top of the file, not here, because a @testset
         # is a local scope and this file's job is to prove the package loads.
-        @test domain(MyKalshiGetMarketsEndpointModel()) == :public
-        @test domain(MyKalshiGetEventsEndpointModel()) == :public
-        @test domain(MyKalshiGetHistoricalCutoffEndpointModel()) == :public
-        @test domain(MyKalshiGetExchangeStatusEndpointModel()) == :other
+        @test domain(build(MyKalshiGetMarketsEndpointModel)) == :public
+        @test domain(build(MyKalshiGetEventsEndpointModel)) == :public
+        @test domain(build(MyKalshiGetHistoricalCutoffEndpointModel)) == :public
+        @test domain(build(MyKalshiGetExchangeStatusEndpointModel)) == :other
         @test domain(build_with_required_fields(MyKalshiCreateOrderEndpointModel)) == :trading
     end
 
@@ -193,50 +220,249 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         end
     end
 
-    @testset "a missing required field throws" begin
-        @test_throws ArgumentError MyKalshiGetMarketEndpointModel()
-        @test_throws ArgumentError MyKalshiGetMarketOrderbookEndpointModel(ticker = "")
-        @test_throws ArgumentError MyKalshiGetMarketOrderbooksEndpointModel()
-        @test_throws ArgumentError MyKalshiCreateOrderEndpointModel()
-        @test_throws ArgumentError MyKalshiGetMarketCandlesticksEndpointModel(
-            series_ticker = "KXBTCD", ticker = "M1", end_ts = 2, period_interval = 1)
+    # ----------------------------------------------------------------- build
+
+    @testset "every model has an empty constructor, and build(...) fills it in" begin
+        for T ∈ vcat(ENDPOINT_TYPES, [MyKalshiLimitOrderModel, MyKalshiMarketOrderModel])
+            @test length(methods(T)) == 1      # the empty constructor, and no other
+            @test isa(T(), T) == true
+        end
+
+        for T ∈ ENDPOINT_TYPES
+            @test isa(build_with_required_fields(T), T) == true
+        end
+    end
+
+    @testset "build(...) copies the data into the fields" begin
+        model = build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = "M1", depth = 10));
+        @test model.ticker == "M1"
+        @test model.depth == 10
+
+        # a key that is left out, and a key that is given as nothing, are the same
+        @test isnothing(build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = "M1",)).depth)
+        @test isnothing(build(MyKalshiGetMarketOrderbookEndpointModel,
+            (ticker = "M1", depth = nothing)).depth)
+
+        # with no data at all: fine when the endpoint has no required key
+        @test isnothing(build(MyKalshiGetMarketsEndpointModel).limit)
+        @test isa(build(MyKalshiGetExchangeStatusEndpointModel),
+            MyKalshiGetExchangeStatusEndpointModel) == true
+    end
+
+    @testset "a missing required key is refused, and the message names the key" begin
+        @test_throws ArgumentError build(MyKalshiGetMarketEndpointModel)
+        @test_throws ArgumentError build(MyKalshiGetMarketOrderbooksEndpointModel)
+        @test_throws ArgumentError build(MyKalshiCreateOrderEndpointModel)
+
+        message = error_message(() -> build(MyKalshiGetMarketCandlesticksEndpointModel, (
+            series_ticker = "KXBTCD", ticker = "M1", end_ts = 2, period_interval = 1)));
+        @test occursin("start_ts", message) == true
+        @test occursin("MyKalshiGetMarketCandlesticksEndpointModel", message) == true
+    end
+
+    @testset "a key that the endpoint does not have is refused" begin
+
+        # a NamedTuple takes any key, so a misspelled key would be dropped in silence
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (limt = 5,))
+
+        message = error_message(() -> build(MyKalshiGetMarketsEndpointModel, (limt = 5,)));
+        @test occursin("limt", message) == true
+        @test occursin("limit", message) == true     # the keys that the endpoint has
+    end
+
+    @testset "a value of the wrong type is refused" begin
+        @test_throws ArgumentError build(MyKalshiGetMarketEndpointModel, (ticker = 42,))
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (limit = 100.0,))
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (limit = "100",))
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (limit = true,))
+        @test_throws ArgumentError build(MyKalshiGetEventEndpointModel,
+            (event_ticker = "E1", with_nested_markets = "yes"))
+        @test_throws ArgumentError build(MyKalshiCreateOrderEndpointModel, (payload = "{}",))
+
+        # any integer is a number, and any text is text
+        @test build(MyKalshiGetMarketsEndpointModel, (limit = Int32(5),)).limit === 5
+        piece = SubString("M1-and-more", 1, 2);
+        @test build(MyKalshiGetMarketEndpointModel, (ticker = piece,)).ticker == "M1"
+    end
+
+    @testset "data that is not a NamedTuple is refused with a hint" begin
+
+        # (ticker = "M1") without the comma is the text "M1", not a NamedTuple
+        message = error_message(() -> build(MyKalshiGetMarketEndpointModel, "M1"));
+        @test occursin("NamedTuple", message) == true
+        @test occursin("comma", message) == true
+        @test_throws ArgumentError build(MyKalshiGetMarketEndpointModel, "M1")
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, Dict("ticker" => "M1"))
+    end
+
+    @testset "a value outside the limits of the exchange is refused" begin
+
+        # the page size: 1 to 200 for events, 0 to 1000 for markets
+        @test_throws ArgumentError build(MyKalshiGetEventsEndpointModel, (limit = 0,))
+        @test_throws ArgumentError build(MyKalshiGetEventsEndpointModel, (limit = 201,))
+        @test build(MyKalshiGetEventsEndpointModel, (limit = 200,)).limit == 200
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (limit = 1001,))
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (limit = -3,))
+        @test build(MyKalshiGetMarketsEndpointModel, (limit = 1000,)).limit == 1000
+
+        # a value from a list
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (status = "opne",))
+        @test build(MyKalshiGetMarketsEndpointModel, (status = "open",)).status == "open"
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (mve_filter = "none",))
+        @test_throws ArgumentError build(MyKalshiGetPositionsEndpointModel,
+            (settlement_status = "x",))
+        @test_throws ArgumentError build(MyKalshiGetMarketCandlesticksEndpointModel, (
+            series_ticker = "S", ticker = "M1", start_ts = 1, end_ts = 2, period_interval = 7))
+        message = error_message(() -> build(MyKalshiGetMarketsEndpointModel, (status = "opne",)));
+        @test occursin("settled", message) == true   # the message lists what the key takes
+
+        # numbers that cannot be negative
+        @test_throws ArgumentError build(MyKalshiGetMarketOrderbookEndpointModel,
+            (ticker = "M1", depth = 500))
+        @test_throws ArgumentError build(MyKalshiGetOrdersEndpointModel, (subaccount = -2,))
+        @test_throws ArgumentError build(MyKalshiGetTradesEndpointModel, (min_ts = -1,))
+
+        # a range of time that ends before it starts
+        @test_throws ArgumentError build(MyKalshiGetMarketCandlesticksEndpointModel, (
+            series_ticker = "S", ticker = "M1", start_ts = 9, end_ts = 1, period_interval = 60))
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel,
+            (min_close_ts = 9, max_close_ts = 1))
+        @test_throws ArgumentError build(MyKalshiGetTradesEndpointModel, (min_ts = 9, max_ts = 1))
+
+        # text that is blank filters nothing, and is a mistake
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (event_ticker = " ",))
+        @test_throws ArgumentError build(MyKalshiGetMarketsEndpointModel, (cursor = "",))
+    end
+
+    @testset "a value that goes into the path cannot change the path" begin
+        for ticker ∈ ["", " ", "A B", "A/B", "A?x=1", "A#b", "../portfolio/balance"]
+            @test_throws ArgumentError build(MyKalshiGetMarketEndpointModel, (ticker = ticker,))
+        end
+
+        # any other character is escaped
+        @test url(CLIENT, build(MyKalshiGetMarketEndpointModel, (ticker = "A%B",))) ==
+              "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/markets/A%25B"
+    end
+
+    @testset "url(...) checks the model again, because a field can be changed" begin
+        model = build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = "M1", depth = 10));
+        model.ticker = "";
+        @test_throws ArgumentError url(CLIENT, model)
+
+        model = build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = "M1", depth = 10));
+        model.depth = 500;
+        @test_throws ArgumentError url(CLIENT, model)
+    end
+
+    @testset "a model that was never built is refused by url(...)" begin
+        message = error_message(() -> url(CLIENT, MyKalshiGetMarketEndpointModel()));
+        @test occursin("build", message) == true
+        @test_throws ArgumentError url(CLIENT, MyKalshiGetMarketEndpointModel())
+        @test_throws ArgumentError url(CLIENT, MyKalshiGetMarketsEndpointModel())
+    end
+
+    @testset "a request body is checked for the keys the exchange requires" begin
+
+        # an order needs its six required keys
+        @test_throws ArgumentError build(MyKalshiCreateOrderEndpointModel,
+            (payload = Dict{String,Any}("ticker" => "M1", "action" => "buy"),))
+        message = error_message(() -> build(MyKalshiCreateOrderEndpointModel,
+            (payload = Dict{String,Any}("ticker" => "M1"),)));
+        @test occursin("price", message) == true
+
+        # a batch needs at least one order, and each order needs its keys
+        @test_throws ArgumentError build(MyKalshiBatchCreateOrdersEndpointModel,
+            (payload = Dict{String,Any}("orders" => Any[]),))
+        @test_throws ArgumentError build(MyKalshiBatchCreateOrdersEndpointModel,
+            (payload = Dict{String,Any}("orders" => [Dict{String,Any}("ticker" => "M1")]),))
+        @test_throws ArgumentError build(MyKalshiBatchCancelOrdersEndpointModel,
+            (payload = Dict{String,Any}("orders" => Any[]),))
+
+        # an amend needs the market, the side, and the count
+        @test_throws ArgumentError build(MyKalshiAmendOrderEndpointModel,
+            (order_id = "O1", payload = Dict{String,Any}("price" => "0.4200"),))
+
+        # a decrease takes exactly one of reduce_by and reduce_to
+        @test_throws ArgumentError build(MyKalshiDecreaseOrderEndpointModel,
+            (order_id = "O1", payload = Dict{String,Any}("market_ticker" => "M1"),))
+        @test_throws ArgumentError build(MyKalshiDecreaseOrderEndpointModel, (order_id = "O1",
+            payload = Dict{String,Any}("reduce_by" => "1.00", "reduce_to" => "1.00")))
+    end
+
+    @testset "the positions endpoint takes sort_by" begin
+        request_url = url(CLIENT, build(MyKalshiGetPositionsEndpointModel,
+            (sort_by = "event_ticker",)));
+        @test occursin("sort_by=event_ticker", request_url) == true
+        @test_throws ArgumentError build(MyKalshiGetPositionsEndpointModel, (sort_by = "ticker",))
+    end
+
+    @testset "build(...) makes an order, with the two defaults" begin
+        order = build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy", side = "yes",
+            count = 1.0, price = 0.42));
+
+        @test order.count === 1.0
+        @test order.price === 0.42
+        @test order.time_in_force == "good_till_canceled"
+        @test order.self_trade_prevention_type == "taker_at_cross"
+        @test isnothing(order.client_order_id) == true
+
+        market_order = build(MyKalshiMarketOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 2.0, price = 0.99));
+        @test market_order.time_in_force == "immediate_or_cancel"
+
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0))                                  # no price
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = 0.42, post_ony = true))   # a misspelled key
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = "0.42"))                  # text is not a price
+
+        # a count is a Float64. A whole number is refused, and the message says what to write
+        message = error_message(() -> build(MyKalshiLimitOrderModel, (ticker = "M1",
+            action = "buy", side = "yes", count = 1, price = 0.42)));
+        @test occursin("count", message) == true
+        @test occursin("1.0", message) == true
+    end
+
+    @testset "an order that was never built is refused when it is sent" begin
+        @test_throws ArgumentError KalshiSDK._order_payload(MyKalshiLimitOrderModel())
     end
 
     @testset "an endpoint with no parameters builds a bare path" begin
-        @test url(CLIENT, MyKalshiGetExchangeStatusEndpointModel()) ==
+        @test url(CLIENT, build(MyKalshiGetExchangeStatusEndpointModel)) ==
               "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/exchange/status"
-        @test url(CLIENT, MyKalshiGetHistoricalCutoffEndpointModel()) ==
+        @test url(CLIENT, build(MyKalshiGetHistoricalCutoffEndpointModel)) ==
               "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/historical/cutoff"
     end
 
     @testset "optional fields stay out of the query, and keys are sorted" begin
-        @test url(CLIENT, MyKalshiGetMarketsEndpointModel()) ==
+        @test url(CLIENT, build(MyKalshiGetMarketsEndpointModel)) ==
               "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/markets"
 
-        request_url = url(CLIENT, MyKalshiGetMarketsEndpointModel(limit = 200,
-            status = "open", series_ticker = "KXBTCD"));
+        request_url = url(CLIENT, build(MyKalshiGetMarketsEndpointModel, (limit = 200,
+            status = "open", series_ticker = "KXBTCD")));
         @test request_url ==
               "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/markets?limit=200&series_ticker=KXBTCD&status=open"
     end
 
     @testset "booleans encode lowercase, and text is escaped" begin
-        request_url = url(CLIENT, MyKalshiGetEventEndpointModel(event_ticker = "E1",
-            with_nested_markets = true, exclude_markets = false));
+        request_url = url(CLIENT, build(MyKalshiGetEventEndpointModel, (event_ticker = "E1",
+            with_nested_markets = true, exclude_markets = false)));
         @test occursin("with_nested_markets=true", request_url)
         @test occursin("exclude_markets=false", request_url)
 
         @test occursin("category=World%20Events",
-            url(CLIENT, MyKalshiGetSeriesListEndpointModel(category = "World Events")))
+            url(CLIENT, build(MyKalshiGetSeriesListEndpointModel, (category = "World Events",))))
     end
 
     @testset "path parameters are substituted" begin
-        @test url(CLIENT, MyKalshiGetMarketOrderbookEndpointModel(
-            ticker = "KXBTCD-26DEC31-T100000", depth = 10)) ==
+        @test url(CLIENT, build(MyKalshiGetMarketOrderbookEndpointModel, (
+            ticker = "KXBTCD-26DEC31-T100000", depth = 10))) ==
             "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/markets/KXBTCD-26DEC31-T100000/orderbook?depth=10"
 
-        request_url = url(CLIENT, MyKalshiGetMarketCandlesticksEndpointModel(
+        request_url = url(CLIENT, build(MyKalshiGetMarketCandlesticksEndpointModel, (
             series_ticker = "KXBTCD", ticker = "KXBTCD-26DEC31-T100000",
-            start_ts = 1_700_000_000, end_ts = 1_700_003_600, period_interval = 60));
+            start_ts = 1_700_000_000, end_ts = 1_700_003_600, period_interval = 60)));
         @test occursin("/series/KXBTCD/markets/KXBTCD-26DEC31-T100000/candlesticks", request_url)
         @test occursin("period_interval=60", request_url)
     end
@@ -257,7 +483,7 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
             MyKalshiCreateOrderEndpointModel)) == "POST"
         @test KalshiSDK._http_method(build_with_required_fields(
             MyKalshiCancelOrderEndpointModel)) == "DELETE"
-        @test KalshiSDK._http_method(MyKalshiGetMarketsEndpointModel()) == "GET"
+        @test KalshiSDK._http_method(build(MyKalshiGetMarketsEndpointModel)) == "GET"
 
         # nothing that writes sits outside the trading branch -
         for T ∈ writers
@@ -274,19 +500,18 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
             @test in(:cursor, fieldnames(T))
         end
 
-        @test KalshiSDK._is_paginated(MyKalshiGetTradesEndpointModel()) == true
-        @test KalshiSDK._is_paginated(MyKalshiGetMarketEndpointModel(ticker = "M1")) == false
+        @test KalshiSDK._is_paginated(build(MyKalshiGetTradesEndpointModel)) == true
+        @test KalshiSDK._is_paginated(build(MyKalshiGetMarketEndpointModel, (ticker = "M1",))) == false
     end
 
     @testset "a body endpoint carries its payload" begin
-        model = MyKalshiCreateOrderEndpointModel(
-            payload = Dict{String,Any}("ticker" => "M1", "action" => "buy"));
-        @test KalshiSDK._request_body(model)["action"] == "buy"
-        @test isnothing(KalshiSDK._request_body(MyKalshiGetMarketsEndpointModel()))
+        model = build(MyKalshiCreateOrderEndpointModel, (payload = ORDER_BODY,));
+        @test KalshiSDK._request_body(model)["side"] == "bid"
+        @test isnothing(KalshiSDK._request_body(build(MyKalshiGetMarketsEndpointModel)))
     end
 
     @testset "the next page URL carries the cursor and leaves the model alone" begin
-        model = MyKalshiGetTradesEndpointModel(ticker = "M1", limit = 1000);
+        model = build(MyKalshiGetTradesEndpointModel, (ticker = "M1", limit = 1000));
         next_url = KalshiSDK._url_with_cursor(CLIENT, model, "CURSOR123");
 
         @test occursin("cursor=CURSOR123", next_url)
@@ -344,17 +569,17 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         end
 
         @test_throws ErrorException api(local_client(port),
-            MyKalshiGetTradesEndpointModel(ticker = "M1"))
+            build(MyKalshiGetTradesEndpointModel, (ticker = "M1",)))
         @test requests[] == 2        # the page, and the page that repeated its cursor
 
         # the page cap must not hide the repeat: a caller who resumed from the
         # cursor that max_pages hands back would read the same page again
         @test_throws ErrorException api(local_client(port),
-            MyKalshiGetTradesEndpointModel(ticker = "M1"); max_pages = 2)
+            build(MyKalshiGetTradesEndpointModel, (ticker = "M1",)); max_pages = 2)
 
         # and a page that hands back the cursor it was asked for is a repeat too
         @test_throws ErrorException api(local_client(port),
-            MyKalshiGetTradesEndpointModel(ticker = "M1", cursor = "same"); max_pages = 1)
+            build(MyKalshiGetTradesEndpointModel, (ticker = "M1", cursor = "same")); max_pages = 1)
 
         close(server);
     end
@@ -371,7 +596,7 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         end
 
         @test_throws KalshiError api(local_client(port),
-            MyKalshiGetTradesEndpointModel(ticker = "M1"))
+            build(MyKalshiGetTradesEndpointModel, (ticker = "M1",)))
         @test followed[] == 0
 
         close(server);
@@ -390,7 +615,7 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
 
         # a handler that returns the body as text. Two texts cannot be merged
         raw = (model_type, body) -> body;
-        model = MyKalshiGetTradesEndpointModel(ticker = "M1");
+        model = build(MyKalshiGetTradesEndpointModel, (ticker = "M1",));
 
         @test_throws ArgumentError api(local_client(port), model; handler = raw)
         @test requests[] == 1        # refused before the second page was requested
@@ -413,7 +638,7 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         end
 
         as_dictionary = (model_type, body) -> JSON.parse(body);
-        merged = api(local_client(port), MyKalshiGetTradesEndpointModel(ticker = "M1");
+        merged = api(local_client(port), build(MyKalshiGetTradesEndpointModel, (ticker = "M1",));
             handler = as_dictionary);
 
         @test length(merged["trades"]) == 2
@@ -431,7 +656,7 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
 
         caught = Ref{Any}(nothing);
         task = @async try
-            api(local_client(port), MyKalshiGetTradesEndpointModel(ticker = "M1"));
+            api(local_client(port), build(MyKalshiGetTradesEndpointModel, (ticker = "M1",)));
         catch exception
             caught[] = exception;
         end
@@ -480,7 +705,7 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
     @testset "a trailing slash on the host is dropped" begin
         client = KalshiClient(KALSHI_DEMO_BASE_URL * "/", KALSHI_DEMO_STREAM_URL,
             "id", FAKE_KEY, :ed25519);
-        @test url(client, MyKalshiGetExchangeStatusEndpointModel()) ==
+        @test url(client, build(MyKalshiGetExchangeStatusEndpointModel)) ==
               "$(KALSHI_DEMO_BASE_URL)/trade-api/v2/exchange/status"
     end
 
@@ -628,49 +853,49 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
     # ---------------------------------------------------------- order models
 
     @testset "an order model checks what the exchange would reject" begin
-        order = MyKalshiLimitOrderModel(ticker = "M1", action = "buy", side = "yes",
-            count = 10.0, price = 0.42);
+        order = build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy", side = "yes",
+            count = 10.0, price = 0.42));
         @test order.price ≈ 0.42
         @test order.count ≈ 10.0
         @test order.time_in_force == "good_till_canceled"
         @test order.self_trade_prevention_type == "taker_at_cross"
 
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "", action = "buy",
-            side = "yes", count = 1.0, price = 0.5)
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "BUY",
-            side = "yes", count = 1.0, price = 0.5)
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "maybe", count = 1.0, price = 0.5)
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "", action = "buy",
+            side = "yes", count = 1.0, price = 0.5))
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "BUY",
+            side = "yes", count = 1.0, price = 0.5))
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "maybe", count = 1.0, price = 0.5))
         # a price in cents is the mistake this catches
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0, price = 42.0)
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0, price = 0.0)
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = 42.0))
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = 0.0))
     end
 
     @testset "the new order validations catch what V2 rejects" begin
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0, price = 0.5, time_in_force = "forever")
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = 0.5, time_in_force = "forever"))
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
             side = "yes", count = 1.0, price = 0.5,
-            self_trade_prevention_type = "whatever")
+            self_trade_prevention_type = "whatever"))
 
         # a count finer than a hundredth of a contract
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 2.501, price = 0.5)
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 0.0, price = 0.5)
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 2.501, price = 0.5))
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 0.0, price = 0.5))
 
         # a market order cannot rest, so it cannot be good_till_canceled
-        @test_throws ArgumentError MyKalshiMarketOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0, price = 0.9, time_in_force = "good_till_canceled")
+        @test_throws ArgumentError build(MyKalshiMarketOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = 0.9, time_in_force = "good_till_canceled"))
 
         # the price is required on a market order: it is the slippage cap
-        @test_throws ArgumentError MyKalshiMarketOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0)
+        @test_throws ArgumentError build(MyKalshiMarketOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0))
 
-        market = MyKalshiMarketOrderModel(ticker = "M1", action = "buy", side = "yes",
-            count = 1.0, price = 0.9);
+        market = build(MyKalshiMarketOrderModel, (ticker = "M1", action = "buy", side = "yes",
+            count = 1.0, price = 0.9));
         @test market.time_in_force == "immediate_or_cancel"
     end
 
@@ -721,8 +946,8 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
     end
 
     @testset "the order payload is a CreateOrderV2Request" begin
-        payload = KalshiSDK._order_payload(MyKalshiLimitOrderModel(ticker = "M1",
-            action = "buy", side = "yes", count = 10.0, price = 0.42));
+        payload = KalshiSDK._order_payload(build(MyKalshiLimitOrderModel, (ticker = "M1",
+            action = "buy", side = "yes", count = 10.0, price = 0.42)));
 
         # exactly the six required fields, and nothing optional that was not set
         @test length(payload) == 6
@@ -745,10 +970,10 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test haskey(payload, "expiration_ts") == false
 
         # a NO order is restated onto the YES book
-        no_payload = KalshiSDK._order_payload(MyKalshiLimitOrderModel(ticker = "M1",
+        no_payload = KalshiSDK._order_payload(build(MyKalshiLimitOrderModel, (ticker = "M1",
             action = "buy", side = "no", count = 10.0, price = 0.58,
             client_order_id = "mine", post_only = true, expiration_time = 1767366245,
-            reduce_only = true, order_group_id = "g1"));
+            reduce_only = true, order_group_id = "g1")));
         @test no_payload["side"] == "ask"
         @test no_payload["price"] == "0.4200"
         @test no_payload["client_order_id"] == "mine"
@@ -758,8 +983,8 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test no_payload["order_group_id"] == "g1"
 
         # a market order rests on nothing, so it sends neither resting field
-        market_payload = KalshiSDK._order_payload(MyKalshiMarketOrderModel(ticker = "M1",
-            action = "sell", side = "yes", count = 3.0, price = 0.05));
+        market_payload = KalshiSDK._order_payload(build(MyKalshiMarketOrderModel, (ticker = "M1",
+            action = "sell", side = "yes", count = 3.0, price = 0.05)));
         @test market_payload["side"] == "ask"
         @test market_payload["price"] == "0.0500"
         @test market_payload["time_in_force"] == "immediate_or_cancel"
@@ -873,9 +1098,9 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
     @testset "an order edited after it was built is checked again before it is sent" begin
 
         # the order models are mutable, so a field can be changed after the
-        # constructor has checked it
-        limit_order = MyKalshiLimitOrderModel(ticker = "M1", action = "buy", side = "no",
-            count = 1.0, price = 0.58);
+        # build method has checked it
+        limit_order = build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy", side = "no",
+            count = 1.0, price = 0.58));
         limit_order.price = 42.0;               # cents, where dollars are meant
         @test_throws ArgumentError KalshiSDK._order_payload(limit_order)
 
@@ -883,8 +1108,8 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         limit_order.action = "hold";
         @test_throws ArgumentError KalshiSDK._order_payload(limit_order)
 
-        market_order = MyKalshiMarketOrderModel(ticker = "M1", action = "buy", side = "yes",
-            count = 1.0, price = 0.60);
+        market_order = build(MyKalshiMarketOrderModel, (ticker = "M1", action = "buy", side = "yes",
+            count = 1.0, price = 0.60));
         market_order.count = -1.0;
         @test_throws ArgumentError KalshiSDK._order_payload(market_order)
 
@@ -901,10 +1126,10 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test_throws ArgumentError KalshiSDK._fixed_point_dollars(1.0 - 1.0e-11)
         @test_throws ArgumentError KalshiSDK._fixed_point_count(1.0e-9)
 
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0, price = 1.0e-11)
-        @test_throws ArgumentError MyKalshiLimitOrderModel(ticker = "M1", action = "buy",
-            side = "yes", count = 1.0e-9, price = 0.42)
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0, price = 1.0e-11))
+        @test_throws ArgumentError build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy",
+            side = "yes", count = 1.0e-9, price = 0.42))
 
         # the smallest and the largest price the exchange takes still pass
         @test KalshiSDK._fixed_point_dollars(0.0001) == "0.0001"
@@ -2215,6 +2440,20 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
                 started = wait_until(() -> isfile(joinpath(output, "heartbeat.json"));
                     seconds = 120.0);
                 @test started == true
+
+                # send the signal to a recorder that has settled, the way a
+                # recorder that has run for a while is stopped. In its first
+                # seconds the process is still compiling its code, and Julia
+                # runs the exit hook on the thread that the signal interrupted.
+                # A signal that lands in the middle of a compile can leave that
+                # thread waiting for the compile it interrupted (see
+                # TROUBLESHOOTING.md, section 5.13). The second failed
+                # connection is followed by a two second wait before the next
+                # attempt, so half a second into that wait nothing is compiling
+                settled = wait_until(() -> count(==("disconnected"),
+                    [event["event"] for event ∈ logged_events(output)]) >= 2; seconds = 120.0);
+                @test settled == true
+                sleep(0.5);
 
                 kill(process, signal);
                 exited = wait_until(() -> process_exited(process); seconds = 30.0);

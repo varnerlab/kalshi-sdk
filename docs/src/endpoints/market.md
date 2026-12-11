@@ -30,21 +30,30 @@ All the models on this page are subtypes of [`AbstractKalshiMarketEndpointModel`
 
 ```@docs
 MyKalshiGetMarketsEndpointModel
+build(::Type{MyKalshiGetMarketsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketsEndpointModel)
 MyKalshiGetMarketEndpointModel
+build(::Type{MyKalshiGetMarketEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketEndpointModel)
 MyKalshiGetMarketOrderbookEndpointModel
+build(::Type{MyKalshiGetMarketOrderbookEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketOrderbookEndpointModel)
 MyKalshiGetMarketOrderbooksEndpointModel
+build(::Type{MyKalshiGetMarketOrderbooksEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketOrderbooksEndpointModel)
 MyKalshiGetTradesEndpointModel
+build(::Type{MyKalshiGetTradesEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetTradesEndpointModel)
 MyKalshiGetMarketCandlesticksEndpointModel
+build(::Type{MyKalshiGetMarketCandlesticksEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketCandlesticksEndpointModel)
 MyKalshiBatchGetMarketCandlesticksEndpointModel
+build(::Type{MyKalshiBatchGetMarketCandlesticksEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiBatchGetMarketCandlesticksEndpointModel)
 MyKalshiGetSeriesListEndpointModel
+build(::Type{MyKalshiGetSeriesListEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetSeriesListEndpointModel)
 MyKalshiGetSeriesEndpointModel
+build(::Type{MyKalshiGetSeriesEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetSeriesEndpointModel)
 ```

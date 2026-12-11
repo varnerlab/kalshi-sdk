@@ -60,7 +60,7 @@ the same requests and returns the same shapes, and nothing on it is real.
 using KalshiSDK
 
 client = load_client();
-status = api(client, MyKalshiGetExchangeStatusEndpointModel());
+status = api(client, build(MyKalshiGetExchangeStatusEndpointModel));
 ```
 
 [`load_client`](@ref) reads `conf/Configuration.toml` by default, and
@@ -68,14 +68,20 @@ status = api(client, MyKalshiGetExchangeStatusEndpointModel());
 where the configuration says it is, which is the mistake worth catching before a
 signature fails.
 
-[`MyKalshiGetExchangeStatusEndpointModel`](@ref) takes no parameters, so it is
-the simplest call there is. If it returns, your key and your clock are both
-fine — and those are the two things a `401` cannot tell apart.
+Every request starts with a model, and every model is made with
+[`build`](@ref): the type of the model, then a `NamedTuple` that holds the data
+of the request. [`MyKalshiGetExchangeStatusEndpointModel`](@ref) takes no
+parameters, so it is built from no data, and it is the simplest call there is.
+
+The exchange status is public data, which the exchange serves whichever key
+signs the request. If the call returns, the host in your configuration is
+reachable. The first request that checks your key is one that reads your
+account, such as [`MyKalshiGetBalanceEndpointModel`](@ref).
 
 ## 5. Find a market
 
 ```julia
-markets = api(client, MyKalshiGetMarketsEndpointModel(status = "open", limit = 10));
+markets = api(client, build(MyKalshiGetMarketsEndpointModel, (status = "open", limit = 10)));
 ticker = first(skipmissing(markets.ticker));
 ```
 
@@ -84,10 +90,10 @@ unset is left out of the query string entirely, so the exchange applies its own
 default:
 
 ```julia
-url(client, MyKalshiGetMarketsEndpointModel())
+url(client, build(MyKalshiGetMarketsEndpointModel))
 # ".../trade-api/v2/markets"
 
-url(client, MyKalshiGetMarketsEndpointModel(status = "open", limit = 10))
+url(client, build(MyKalshiGetMarketsEndpointModel, (status = "open", limit = 10)))
 # ".../trade-api/v2/markets?limit=10&status=open"
 ```
 
@@ -97,7 +103,7 @@ URLs in a log are therefore comparable.
 ## 6. Read the order book
 
 ```julia
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = ticker, depth = 10));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = ticker, depth = 10)));
 ```
 
 Kalshi publishes two ladders of resting **buy** orders and no asks, because an
@@ -127,7 +133,7 @@ endpoint; the handlers read whichever came and always return dollars.
 A list endpoint pages its records, and [`api`](@ref) follows the cursor for you:
 
 ```julia
-tape = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000));
+tape = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit = 1000)));
 ```
 
 One call, every page, merged in order. Cap a long download with `max_pages`, and
@@ -136,7 +142,7 @@ the table carries the cursor to resume from in its metadata:
 ```julia
 using DataFrames
 
-head = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000);
+head = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit = 1000));
     max_pages = 5);
 next_cursor = metadata(head, "next_cursor", nothing);
 ```
@@ -148,10 +154,10 @@ production these are real orders for real money.
 
 ```julia
 # a limit price far below the market, so the order rests instead of filling
-order = submit(client, MyKalshiLimitOrderModel(ticker = ticker,
-    action = "buy", side = "yes", count = 1.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
+    action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
-resting = api(client, MyKalshiGetOrdersEndpointModel(status = "resting"));
+resting = api(client, build(MyKalshiGetOrdersEndpointModel, (status = "resting",)));
 
 cancel(client, order);
 ```
@@ -190,7 +196,7 @@ and message:
 
 ```julia
 try
-    api(client, MyKalshiGetMarketEndpointModel(ticker = "NOTATICKER"));
+    api(client, build(MyKalshiGetMarketEndpointModel, (ticker = "NOTATICKER",)));
 catch e
     if e isa KalshiError
         println(e.status, " ", something(e.code, ""), ": ", e.message);

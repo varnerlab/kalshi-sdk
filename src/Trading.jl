@@ -150,7 +150,7 @@ only on the response.
 """
 function _order_payload(order::MyKalshiLimitOrderModel)::Dict{String,Any}
 
-    # the order is mutable, so a field may have changed since the constructor
+    # the order is mutable, so a field may have changed since the build method
     # checked it. Check every field again before anything is built from it -
     _assert_order(order);
 
@@ -418,7 +418,7 @@ price of that contract, and [`_book_side_and_price`](@ref) translates them.
 function _amend_payload(ticker::String, action::String, side::String, price::Float64,
     count::Float64)::Dict{String,Any}
 
-    _assert_required(ticker, "ticker", "amend");
+    _assert_text(ticker, "ticker", "amend");
     _assert_one_of(action, ["buy", "sell"], "action", "amend");
     _assert_one_of(side, ["yes", "no"], "side", "amend");
     _assert_price(price, "price", "amend");
@@ -449,8 +449,8 @@ function _amend(client::KalshiClient, order_id::String, ticker::String, action::
 
     payload = _amend_payload(ticker, action, side, price, count);
 
-    model = MyKalshiAmendOrderEndpointModel(order_id = order_id,
-        subaccount = subaccount, payload = payload);
+    model = build(MyKalshiAmendOrderEndpointModel, (order_id = order_id,
+        subaccount = subaccount, payload = payload));
 
     return api(client, model; handler = _order_handler);
 end
@@ -501,15 +501,15 @@ sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
 
 ### Throws
 - `KalshiError`: when the exchange refuses the order, e.g. for insufficient balance or a closed market.
-- `ArgumentError`: when a field of the order was changed to a value the constructor would have refused, when a price needs more than four decimal places, or when a count is finer than a hundredth of a contract.
+- `ArgumentError`: when a field of the order was changed to a value the `build` method would have refused, when a price needs more than four decimal places, or when a count is finer than a hundredth of a contract.
 
 ### Example
 ```julia
 client = load_client();
 
 # a limit order well below the market, so it rests rather than filling
-order = submit(client, MyKalshiLimitOrderModel(ticker = "KXBTCD-26DEC31-T100000",
-    action = "buy", side = "yes", count = 1.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-T100000",
+    action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
 cancel(client, order);
 ```
@@ -522,7 +522,7 @@ function submit(client::KalshiClient, order::AbstractKalshiOrderModel;
         payload["subaccount"] = subaccount;
     end
 
-    model = MyKalshiCreateOrderEndpointModel(payload = payload);
+    model = build(MyKalshiCreateOrderEndpointModel, (payload = payload,));
 
     return api(client, model; handler = _order_handler);
 end
@@ -561,7 +561,7 @@ function submit(client::KalshiClient, orders::AbstractVector{<:AbstractKalshiOrd
         payload["subaccount"] = subaccount;
     end
 
-    model = MyKalshiBatchCreateOrdersEndpointModel(payload = payload);
+    model = build(MyKalshiBatchCreateOrdersEndpointModel, (payload = payload,));
 
     return api(client, model; handler = _orders_handler);
 end
@@ -589,8 +589,8 @@ function cancel(client::KalshiClient, order::Union{Order,AbstractString};
     market_ticker::Union{Nothing,String} = nothing,
     subaccount::Union{Nothing,Int64} = nothing)::Order
 
-    model = MyKalshiCancelOrderEndpointModel(order_id = _order_id_of(order),
-        market_ticker = market_ticker, subaccount = subaccount);
+    model = build(MyKalshiCancelOrderEndpointModel, (order_id = _order_id_of(order),
+        market_ticker = market_ticker, subaccount = subaccount));
 
     return api(client, model; handler = _order_handler);
 end
@@ -617,7 +617,7 @@ argument out.
 function cancelall(client::KalshiClient;
     subaccount::Union{Nothing,Int64} = nothing)::DataFrame
 
-    model = MyKalshiCancelAllOrdersEndpointModel(subaccount = subaccount);
+    model = build(MyKalshiCancelAllOrdersEndpointModel, (subaccount = subaccount,));
 
     return api(client, model);
 end
@@ -659,8 +659,8 @@ for the second case, and it says so in its name.
 
 ### Example
 ```julia
-order = submit(client, MyKalshiLimitOrderModel(ticker = ticker,
-    action = "buy", side = "no", count = 10.0, price = 0.30));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
+    action = "buy", side = "no", count = 10.0, price = 0.30)));
 
 # move it to 0.28, same size. 0.28 is a NO price, as the original was
 order = amend(client, order; price = 0.28, count = 10.0);
@@ -795,8 +795,8 @@ function decrease(client::KalshiClient, order::Union{Order,AbstractString};
         payload["market_ticker"] = ticker;
     end
 
-    model = MyKalshiDecreaseOrderEndpointModel(order_id = _order_id_of(order),
-        subaccount = subaccount, payload = payload);
+    model = build(MyKalshiDecreaseOrderEndpointModel, (order_id = _order_id_of(order),
+        subaccount = subaccount, payload = payload));
 
     return api(client, model; handler = _order_handler);
 end

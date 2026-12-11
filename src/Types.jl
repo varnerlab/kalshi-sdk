@@ -4,160 +4,15 @@
 # The client, the error types, the abstract hierarchy that `url` and `api`
 # dispatch on, the order models, and one endpoint model per endpoint.
 #
-# A required field of an endpoint model is typed directly and the constructor
-# throws when it is left empty, because an empty required field builds a URL
-# that cannot work: an empty ticker gives the path /markets//orderbook, which
-# fails at the exchange with a message that does not say what you did wrong. An
-# optional field is typed Union{Nothing,T}, defaults to nothing, and is left out
-# of the query string, so the exchange applies its own default.
+# Every model has an empty constructor, e.g. MyKalshiGetMarketEndpointModel(),
+# and is made with a build(...) method from src/Factory.jl, which fills in the
+# fields from a NamedTuple and checks every value.
+#
+# A required field of an endpoint model is typed directly, e.g. ticker::String.
+# An optional field is typed Union{Nothing,T}. The build method sets an optional
+# field to nothing when the data leaves its key out, and a field that is nothing
+# is left out of the query string, so the exchange applies its own default.
 # =============================================================================
-# --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
-"""
-    _assert_required(value::String, field::String, model::String) -> String
-
-Return `value` when it holds text, and throw otherwise. The constructors of the
-endpoint models call this for each required field.
-
-### Throws
-- `ArgumentError`: when `value` is empty.
-"""
-function _assert_required(value::String, field::String, model::String)::String
-
-    if (isempty(value) == true)
-        throw(ArgumentError("$(model) needs the $(field) field: it is required, and it is empty. " *
-            "Pass $(field) = ... to the constructor."));
-    end
-
-    return value;
-end
-
-"""
-    _assert_required(value::Int64, field::String, model::String) -> Int64
-
-Return `value` when it is zero or greater, and throw otherwise. A required
-`Int64` field defaults to `-1`, which marks it as unset.
-
-### Throws
-- `ArgumentError`: when `value` is negative.
-"""
-function _assert_required(value::Int64, field::String, model::String)::Int64
-
-    if (value < 0)
-        throw(ArgumentError("$(model) needs the $(field) field: it is required, and it is not set. " *
-            "Pass $(field) = ... to the constructor."));
-    end
-
-    return value;
-end
-
-"""
-    _assert_required(value::Dict{String,Any}, field::String, model::String) -> Dict{String,Any}
-
-Return `value` when it holds something. A write endpoint whose body is empty
-would send an empty JSON object, which the exchange rejects with a message about
-a field rather than about the body.
-
-### Throws
-- `ArgumentError`: when `value` is empty.
-"""
-function _assert_required(value::Dict{String,Any}, field::String, model::String)::Dict{String,Any}
-
-    if (isempty(value) == true)
-        throw(ArgumentError("$(model) needs the $(field) field: it is required, and it is empty. " *
-            "Pass $(field) = Dict{String,Any}(...) to the constructor."));
-    end
-
-    return value;
-end
-
-"""
-    _assert_one_of(value::String, allowed::Vector{String}, field::String, model::String) -> String
-
-Return `value` when it is one of `allowed`. The exchange rejects a bad side or
-action with a generic message, so we catch the typo here, where we can name the
-field and list what it takes.
-
-### Throws
-- `ArgumentError`: when `value` is not in `allowed`.
-"""
-function _assert_one_of(value::String, allowed::Vector{String}, field::String,
-    model::String)::String
-
-    if (in(value, allowed) == false)
-        throw(ArgumentError("$(model) got $(field) = \"$(value)\", which is not one of " *
-            join(map(a -> "\"$(a)\"", allowed), ", ") * "."));
-    end
-
-    return value;
-end
-
-"""
-    _assert_price(value::Float64, field::String, model::String) -> Float64
-
-Return `value` when it is a price in dollars strictly between zero and one. A
-contract on this exchange pays one dollar or nothing, so every price lies in
-that range, and a price of `42` is a number of cents that was never converted.
-
-The exchange takes a price to four decimal places, so the smallest price is
-`0.0001` and the largest is `0.9999`. A price such as `1.0e-11` is greater than
-zero and would still be sent as `0.0000`, so the check is made on the price as
-the exchange will read it.
-
-### Throws
-- `ArgumentError`: when `value` is outside the open interval from zero to one, or rounds to `0.0000` or to `1.0000`.
-"""
-function _assert_price(value::Float64, field::String, model::String)::Float64
-
-    if (value <= 0.0 || value >= 1.0)
-        throw(ArgumentError("$(model) got $(field) = $(value). A price is in dollars, " *
-            "strictly between 0.0 and 1.0: a contract at 42 cents is 0.42, not 42."));
-    end
-
-    # the price in ten-thousandths of a dollar, which is the unit the exchange reads -
-    ten_thousandths = round(value * 10_000.0);
-    if (ten_thousandths < 1.0 || ten_thousandths > 9_999.0)
-        throw(ArgumentError("$(model) got $(field) = $(value). The exchange takes a price " *
-            "to four decimal places, so the smallest price is 0.0001 and the largest is 0.9999."));
-    end
-
-    return value;
-end
-
-"""
-    _assert_count(value::Float64, field::String, model::String) -> Float64
-
-Return `value` when it is a number of contracts the exchange will take: positive,
-and a multiple of `0.01`. Kalshi supports fractional contracts down to a
-hundredth, and rejects anything finer.
-
-A count is a `Float64` rather than an `Int64` for that reason, which also means
-[`_assert_required`](@ref) cannot check it — that function has `String`, `Int64`,
-and `Dict` methods only, so a `Float64` would not dispatch to any of them.
-
-### Throws
-- `ArgumentError`: when `value` is not positive, or is finer than a hundredth of a contract.
-"""
-function _assert_count(value::Float64, field::String, model::String)::Float64
-
-    if (value <= 0.0)
-        throw(ArgumentError("$(model) got $(field) = $(value). A count is the number of " *
-            "contracts and is positive: it is required, and it is not set."));
-    end
-
-    # the exchange takes hundredths of a contract, and nothing finer. The second
-    # test catches a count such as 1.0e-9, which is within the tolerance of zero
-    # hundredths and would be sent as 0.00 -
-    hundredths = value * 100.0;
-    if (isapprox(hundredths, round(hundredths); atol = 1.0e-6) == false || round(hundredths) < 1.0)
-        throw(ArgumentError("$(model) got $(field) = $(value). The smallest piece of a " *
-            "contract the exchange takes is 0.01, so a count is a multiple of 0.01."));
-    end
-
-    return value;
-end
-
-# --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
-
 # --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
 
 # === CONSTANTS BELOW HERE =================================================== #
@@ -333,9 +188,15 @@ mutable struct KalshiClient
     function KalshiClient(base_url::String, stream_url::String, key_id::String,
         private_key_path::String, keytype::Symbol)
 
-        _assert_required(base_url, "base_url", "KalshiClient");
-        _assert_required(key_id, "key_id", "KalshiClient");
-        _assert_required(private_key_path, "private_key_path", "KalshiClient");
+        # the host, the key id, and the path to the key must each hold text -
+        required = [(base_url, "base_url"), (key_id, "key_id"),
+            (private_key_path, "private_key_path")];
+        for (value, field) ∈ required
+            if (isempty(strip(value)) == true)
+                throw(ArgumentError("KalshiClient needs the $(field) field: it is required, " *
+                    "and it is blank."));
+            end
+        end
 
         # a key we cannot find is worth catching here, not inside the first signature -
         if (isfile(private_key_path) == false)
@@ -531,8 +392,8 @@ An order to buy or sell contracts at a price, or better. It rests on the book
 until it fills, you cancel it, or the market closes.
 
 Prices are in dollars, as everywhere in this package: a contract at 42 cents is
-`0.42`. The constructor rejects a price outside the open interval from zero to
-one, which catches a price given in cents.
+`0.42`. The `build` method rejects a price outside the open interval from zero
+to one, which catches a price given in cents.
 
 You say `action` and `side` as a buy or a sell of the YES or the NO contract,
 which is how a prediction market reads. The endpoint quotes every market from
@@ -549,16 +410,13 @@ between the two.
 - `self_trade_prevention_type::String`: what happens when this order would trade against your own, one of [`KALSHI_SELF_TRADE_PREVENTION`](@ref). Defaults to `"taker_at_cross"`.
 - `client_order_id::Union{Nothing,String}`: your own identifier for the order. Optional, and the way to make a retry safe.
 - `expiration_time::Union{Nothing,Int64}`: when the order expires, as a unix timestamp in seconds. Optional.
-- `post_only::Union{Nothing,Bool}`: `true` cancels the order instead of letting it cross the spread. Optional.
-- `reduce_only::Union{Nothing,Bool}`: `true` lets the order only reduce a position you already hold, never open or flip one. Optional.
+- `post_only::Union{Nothing,Bool}`: whether to cancel the order instead of letting it cross the spread. Optional.
+- `reduce_only::Union{Nothing,Bool}`: whether the order may only reduce a position you already hold, never open or flip one. Optional.
 - `order_group_id::Union{Nothing,String}`: the group the order belongs to, for cancelling several together. Optional.
 
 ### Constructors
-- `MyKalshiLimitOrderModel(; ticker = "", action = "", side = "", count = -1.0, price = -1.0, time_in_force = "good_till_canceled", self_trade_prevention_type = "taker_at_cross", client_order_id = nothing, expiration_time = nothing, post_only = nothing, reduce_only = nothing, order_group_id = nothing)`:
-  returns a new `MyKalshiLimitOrderModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field is unset, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, when `count` is not a positive multiple of `0.01`, or when `time_in_force` or `self_trade_prevention_type` is not one of its allowed values.
+- `MyKalshiLimitOrderModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiLimitOrderModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiLimitOrderModel <: AbstractKalshiOrderModel
 
@@ -579,53 +437,7 @@ mutable struct MyKalshiLimitOrderModel <: AbstractKalshiOrderModel
     order_group_id::Union{Nothing,String}
 
     # methods -
-    function MyKalshiLimitOrderModel(; ticker::String = "", action::String = "",
-        side::String = "", count::Float64 = -1.0, price::Float64 = -1.0,
-        time_in_force::String = "good_till_canceled",
-        self_trade_prevention_type::String = "taker_at_cross",
-        client_order_id::Union{Nothing,String} = nothing,
-        expiration_time::Union{Nothing,Int64} = nothing,
-        post_only::Union{Nothing,Bool} = nothing,
-        reduce_only::Union{Nothing,Bool} = nothing,
-        order_group_id::Union{Nothing,String} = nothing)
-
-        order = new(ticker, action, side, count, price, time_in_force,
-            self_trade_prevention_type, client_order_id, expiration_time, post_only,
-            reduce_only, order_group_id);
-
-        # the checks live in _assert_order, because they run twice: here, and
-        # again when the order is sent -
-        return _assert_order(order);
-    end
-end
-
-"""
-    _assert_order(order::MyKalshiLimitOrderModel) -> MyKalshiLimitOrderModel
-
-Return `order` when every required field holds a value the exchange will take.
-
-The constructor calls this function, and so does the code that sends the order.
-The second call matters because the order models are mutable: a field can be
-changed after the constructor checked it, and an order with `price = 42.0` on
-the NO side would otherwise be sent with a price of `-41.0000`.
-
-### Throws
-- `ArgumentError`: when a required field is unset, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, when `count` is not a positive multiple of `0.01`, or when `time_in_force` or `self_trade_prevention_type` is not one of its allowed values.
-"""
-function _assert_order(order::MyKalshiLimitOrderModel)::MyKalshiLimitOrderModel
-
-    model = "MyKalshiLimitOrderModel";
-
-    _assert_required(order.ticker, "ticker", model);
-    _assert_count(order.count, "count", model);
-    _assert_one_of(order.action, ["buy", "sell"], "action", model);
-    _assert_one_of(order.side, ["yes", "no"], "side", model);
-    _assert_price(order.price, "price", model);
-    _assert_one_of(order.time_in_force, KALSHI_TIME_IN_FORCE, "time_in_force", model);
-    _assert_one_of(order.self_trade_prevention_type, KALSHI_SELF_TRADE_PREVENTION,
-        "self_trade_prevention_type", model);
-
-    return order;
+    MyKalshiLimitOrderModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -651,18 +463,15 @@ Set it to the furthest you would still want the fill.
 - `time_in_force::String`: `"immediate_or_cancel"` or `"fill_or_kill"`, the two that never rest. Defaults to the former, which allows a partial fill.
 - `self_trade_prevention_type::String`: what happens when this order would trade against your own, one of [`KALSHI_SELF_TRADE_PREVENTION`](@ref). Defaults to `"taker_at_cross"`.
 - `client_order_id::Union{Nothing,String}`: your own identifier for the order. Optional, and the way to make a retry safe.
-- `reduce_only::Union{Nothing,Bool}`: `true` lets the order only reduce a position you already hold, never open or flip one. Optional.
+- `reduce_only::Union{Nothing,Bool}`: whether the order may only reduce a position you already hold, never open or flip one. Optional.
 - `order_group_id::Union{Nothing,String}`: the group the order belongs to, for cancelling several together. Optional.
 
 `post_only` and `expiration_time` are absent on purpose: both describe an order
 that rests, and this one cannot.
 
 ### Constructors
-- `MyKalshiMarketOrderModel(; ticker = "", action = "", side = "", count = -1.0, price = -1.0, time_in_force = "immediate_or_cancel", self_trade_prevention_type = "taker_at_cross", client_order_id = nothing, reduce_only = nothing, order_group_id = nothing)`:
-  returns a new `MyKalshiMarketOrderModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field is unset, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, when `count` is not a positive multiple of `0.01`, or when `time_in_force` is one that would rest the order.
+- `MyKalshiMarketOrderModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiMarketOrderModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiMarketOrderModel <: AbstractKalshiOrderModel
 
@@ -681,50 +490,7 @@ mutable struct MyKalshiMarketOrderModel <: AbstractKalshiOrderModel
     order_group_id::Union{Nothing,String}
 
     # methods -
-    function MyKalshiMarketOrderModel(; ticker::String = "", action::String = "",
-        side::String = "", count::Float64 = -1.0, price::Float64 = -1.0,
-        time_in_force::String = "immediate_or_cancel",
-        self_trade_prevention_type::String = "taker_at_cross",
-        client_order_id::Union{Nothing,String} = nothing,
-        reduce_only::Union{Nothing,Bool} = nothing,
-        order_group_id::Union{Nothing,String} = nothing)
-
-        order = new(ticker, action, side, count, price, time_in_force,
-            self_trade_prevention_type, client_order_id, reduce_only, order_group_id);
-
-        # the checks live in _assert_order, because they run twice: here, and
-        # again when the order is sent -
-        return _assert_order(order);
-    end
-end
-
-"""
-    _assert_order(order::MyKalshiMarketOrderModel) -> MyKalshiMarketOrderModel
-
-Return `order` when every required field holds a value the exchange will take.
-The constructor calls this function, and so does the code that sends the order,
-for the reason given on the [`MyKalshiLimitOrderModel`](@ref) method.
-
-### Throws
-- `ArgumentError`: when a required field is unset, when `action` or `side` is not one of its two values, when `price` is not a price in dollars, when `count` is not a positive multiple of `0.01`, when `time_in_force` is not `"fill_or_kill"` or `"immediate_or_cancel"`, or when `self_trade_prevention_type` is not one of its allowed values.
-"""
-function _assert_order(order::MyKalshiMarketOrderModel)::MyKalshiMarketOrderModel
-
-    model = "MyKalshiMarketOrderModel";
-
-    _assert_required(order.ticker, "ticker", model);
-    _assert_count(order.count, "count", model);
-    _assert_one_of(order.action, ["buy", "sell"], "action", model);
-    _assert_one_of(order.side, ["yes", "no"], "side", model);
-    _assert_price(order.price, "price", model);
-
-    # only the two that cannot rest: an order that rests is a limit order -
-    _assert_one_of(order.time_in_force, ["fill_or_kill", "immediate_or_cancel"],
-        "time_in_force", model);
-    _assert_one_of(order.self_trade_prevention_type, KALSHI_SELF_TRADE_PREVENTION,
-        "self_trade_prevention_type", model);
-
-    return order;
+    MyKalshiMarketOrderModel() = new(); # empty, the build method sets the fields
 end
 
 # === THE ORDER MODELS ABOVE HERE ============================================ #
@@ -740,16 +506,13 @@ This endpoint returns whether the exchange and the trading engine are currently 
 This endpoint takes no parameters.
 
 ### Constructors
-- `MyKalshiGetExchangeStatusEndpointModel()`:
-  returns a new `MyKalshiGetExchangeStatusEndpointModel` instance.
+- `MyKalshiGetExchangeStatusEndpointModel()`: returns the model. This endpoint takes no parameters, so the model has
+  no fields, and `build(MyKalshiGetExchangeStatusEndpointModel)` returns the same model.
 """
 mutable struct MyKalshiGetExchangeStatusEndpointModel <: AbstractKalshiExchangeEndpointModel
 
-    # data -
-    # this endpoint takes no parameters -
-
     # methods -
-    MyKalshiGetExchangeStatusEndpointModel() = new();
+    MyKalshiGetExchangeStatusEndpointModel() = new(); # this endpoint takes no parameters, so there are no fields
 end
 
 """
@@ -761,16 +524,13 @@ This endpoint returns the standard trading hours of the exchange, and any mainte
 This endpoint takes no parameters.
 
 ### Constructors
-- `MyKalshiGetExchangeScheduleEndpointModel()`:
-  returns a new `MyKalshiGetExchangeScheduleEndpointModel` instance.
+- `MyKalshiGetExchangeScheduleEndpointModel()`: returns the model. This endpoint takes no parameters, so the model has
+  no fields, and `build(MyKalshiGetExchangeScheduleEndpointModel)` returns the same model.
 """
 mutable struct MyKalshiGetExchangeScheduleEndpointModel <: AbstractKalshiExchangeEndpointModel
 
-    # data -
-    # this endpoint takes no parameters -
-
     # methods -
-    MyKalshiGetExchangeScheduleEndpointModel() = new();
+    MyKalshiGetExchangeScheduleEndpointModel() = new(); # this endpoint takes no parameters, so there are no fields
 end
 
 """
@@ -782,16 +542,13 @@ This endpoint returns the timestamp of the most recent change to your account da
 This endpoint takes no parameters.
 
 ### Constructors
-- `MyKalshiGetUserDataTimestampEndpointModel()`:
-  returns a new `MyKalshiGetUserDataTimestampEndpointModel` instance.
+- `MyKalshiGetUserDataTimestampEndpointModel()`: returns the model. This endpoint takes no parameters, so the model has
+  no fields, and `build(MyKalshiGetUserDataTimestampEndpointModel)` returns the same model.
 """
 mutable struct MyKalshiGetUserDataTimestampEndpointModel <: AbstractKalshiExchangeEndpointModel
 
-    # data -
-    # this endpoint takes no parameters -
-
     # methods -
-    MyKalshiGetUserDataTimestampEndpointModel() = new();
+    MyKalshiGetUserDataTimestampEndpointModel() = new(); # this endpoint takes no parameters, so there are no fields
 end
 
 """
@@ -802,11 +559,11 @@ This endpoint returns announced and historical fee changes, by series.
 
 ### Fields
 - `series_ticker::Union{Nothing,String}`: restrict the result to one series, e.g. `"KXBTCD"`. Optional; `nothing` leaves it out of the request.
-- `show_historical::Union{Nothing,Bool}`: `true` includes fee changes that have already taken effect. Optional; `nothing` leaves it out of the request.
+- `show_historical::Union{Nothing,Bool}`: whether to include fee changes that have already taken effect. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetSeriesFeeChangesEndpointModel(; series_ticker::Union{Nothing,String} = nothing, show_historical::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetSeriesFeeChangesEndpointModel` instance.
+- `MyKalshiGetSeriesFeeChangesEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetSeriesFeeChangesEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetSeriesFeeChangesEndpointModel <: AbstractKalshiExchangeEndpointModel
 
@@ -815,9 +572,7 @@ mutable struct MyKalshiGetSeriesFeeChangesEndpointModel <: AbstractKalshiExchang
     show_historical::Union{Nothing,Bool}
 
     # methods -
-    MyKalshiGetSeriesFeeChangesEndpointModel(;
-        series_ticker::Union{Nothing,String} = nothing, show_historical::Union{Nothing,Bool} = nothing
-    ) = new(series_ticker, show_historical);
+    MyKalshiGetSeriesFeeChangesEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 # === MARKET ENDPOINT MODELS BELOW HERE ==================================== #
@@ -833,11 +588,11 @@ results, so you set `limit` for the page size and leave `cursor` alone unless
 you are resuming a download.
 
 ### Fields
-- `limit::Union{Nothing,Int64}`: the largest number of markets on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of markets on one page, between `0` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `event_ticker::Union{Nothing,String}`: restrict the result to the markets of one event. Optional; `nothing` leaves it out of the request.
 - `series_ticker::Union{Nothing,String}`: restrict the result to the markets of one series. Optional; `nothing` leaves it out of the request.
-- `status::Union{Nothing,String}`: restrict by status: `"unopened"`, `"open"`, `"closed"`, or `"settled"`. Optional; `nothing` leaves it out of the request.
+- `status::Union{Nothing,String}`: restrict by status: `"unopened"`, `"open"`, `"paused"`, `"closed"`, or `"settled"`. Optional; `nothing` leaves it out of the request.
 - `tickers::Union{Nothing,String}`: a comma separated list of market tickers. Optional; `nothing` leaves it out of the request.
 - `min_created_ts::Union{Nothing,Int64}`: the earliest creation time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_created_ts::Union{Nothing,Int64}`: the latest creation time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
@@ -847,11 +602,11 @@ you are resuming a download.
 - `max_close_ts::Union{Nothing,Int64}`: the latest close time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `min_settled_ts::Union{Nothing,Int64}`: the earliest settlement time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_settled_ts::Union{Nothing,Int64}`: the latest settlement time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `mve_filter::Union{Nothing,String}`: how to treat multivariate event markets. Optional; `nothing` leaves it out of the request.
+- `mve_filter::Union{Nothing,String}`: restrict by multivariate event (combo) markets: `"only"` returns only those markets, and `"exclude"` leaves them out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetMarketsEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, series_ticker::Union{Nothing,String} = nothing, status::Union{Nothing,String} = nothing, tickers::Union{Nothing,String} = nothing, min_created_ts::Union{Nothing,Int64} = nothing, max_created_ts::Union{Nothing,Int64} = nothing, min_updated_ts::Union{Nothing,Int64} = nothing, max_updated_ts::Union{Nothing,Int64} = nothing, min_close_ts::Union{Nothing,Int64} = nothing, max_close_ts::Union{Nothing,Int64} = nothing, min_settled_ts::Union{Nothing,Int64} = nothing, max_settled_ts::Union{Nothing,Int64} = nothing, mve_filter::Union{Nothing,String} = nothing)`:
-  returns a new `MyKalshiGetMarketsEndpointModel` instance.
+- `MyKalshiGetMarketsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketsEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -873,20 +628,7 @@ mutable struct MyKalshiGetMarketsEndpointModel <: AbstractKalshiMarketEndpointMo
     mve_filter::Union{Nothing,String}
 
     # methods -
-    MyKalshiGetMarketsEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        event_ticker::Union{Nothing,String} = nothing, series_ticker::Union{Nothing,String} = nothing,
-        status::Union{Nothing,String} = nothing, tickers::Union{Nothing,String} = nothing,
-        min_created_ts::Union{Nothing,Int64} = nothing, max_created_ts::Union{Nothing,Int64} = nothing,
-        min_updated_ts::Union{Nothing,Int64} = nothing, max_updated_ts::Union{Nothing,Int64} = nothing,
-        min_close_ts::Union{Nothing,Int64} = nothing, max_close_ts::Union{Nothing,Int64} = nothing,
-        min_settled_ts::Union{Nothing,Int64} = nothing, max_settled_ts::Union{Nothing,Int64} = nothing,
-        mve_filter::Union{Nothing,String} = nothing
-    ) = new(
-        limit, cursor, event_ticker, series_ticker, status, tickers, min_created_ts, max_created_ts,
-        min_updated_ts, max_updated_ts, min_close_ts, max_close_ts, min_settled_ts, max_settled_ts,
-        mve_filter
-    );
+    MyKalshiGetMarketsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -899,11 +641,8 @@ This endpoint returns the description of one market: its title, status, prices, 
 - `ticker::String`: the market ticker, e.g. `"KXBTCD-26DEC31-T100000"`.
 
 ### Constructors
-- `MyKalshiGetMarketEndpointModel(; ticker::String = "")`:
-  returns a new `MyKalshiGetMarketEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`ticker`) is left unset.
+- `MyKalshiGetMarketEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -911,15 +650,7 @@ mutable struct MyKalshiGetMarketEndpointModel <: AbstractKalshiMarketEndpointMod
     ticker::String
 
     # methods -
-    function MyKalshiGetMarketEndpointModel(;
-        ticker::String = ""
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(ticker, "ticker", "MyKalshiGetMarketEndpointModel");
-
-        return new(ticker);
-    end
+    MyKalshiGetMarketEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -930,14 +661,11 @@ This endpoint returns the resting orders of one market, by price level, as they 
 
 ### Fields
 - `ticker::String`: the market ticker, e.g. `"KXBTCD-26DEC31-T100000"`.
-- `depth::Union{Nothing,Int64}`: the number of price levels on each side; all levels when omitted. Optional; `nothing` leaves it out of the request.
+- `depth::Union{Nothing,Int64}`: the number of price levels on each side, between `0` and `100`. A depth of `0`, or leaving the key out, returns all levels. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetMarketOrderbookEndpointModel(; ticker::String = "", depth::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetMarketOrderbookEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`ticker`) is left unset.
+- `MyKalshiGetMarketOrderbookEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketOrderbookEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketOrderbookEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -946,15 +674,7 @@ mutable struct MyKalshiGetMarketOrderbookEndpointModel <: AbstractKalshiMarketEn
     depth::Union{Nothing,Int64}
 
     # methods -
-    function MyKalshiGetMarketOrderbookEndpointModel(;
-        ticker::String = "", depth::Union{Nothing,Int64} = nothing
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(ticker, "ticker", "MyKalshiGetMarketOrderbookEndpointModel");
-
-        return new(ticker, depth);
-    end
+    MyKalshiGetMarketOrderbookEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -967,11 +687,8 @@ This endpoint returns the order books of several markets in one call.
 - `tickers::String`: a comma separated list of market tickers.
 
 ### Constructors
-- `MyKalshiGetMarketOrderbooksEndpointModel(; tickers::String = "")`:
-  returns a new `MyKalshiGetMarketOrderbooksEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`tickers`) is left unset.
+- `MyKalshiGetMarketOrderbooksEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketOrderbooksEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketOrderbooksEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -979,15 +696,7 @@ mutable struct MyKalshiGetMarketOrderbooksEndpointModel <: AbstractKalshiMarketE
     tickers::String
 
     # methods -
-    function MyKalshiGetMarketOrderbooksEndpointModel(;
-        tickers::String = ""
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(tickers, "tickers", "MyKalshiGetMarketOrderbooksEndpointModel");
-
-        return new(tickers);
-    end
+    MyKalshiGetMarketOrderbooksEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1001,16 +710,16 @@ results, so you set `limit` for the page size and leave `cursor` alone unless
 you are resuming a download.
 
 ### Fields
-- `limit::Union{Nothing,Int64}`: the largest number of trades on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of trades on one page, between `0` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `min_ts::Union{Nothing,Int64}`: the earliest trade time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_ts::Union{Nothing,Int64}`: the latest trade time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `is_block_trade::Union{Nothing,Bool}`: `true` returns only block trades, `false` only ordinary trades. Optional; `nothing` leaves it out of the request.
+- `is_block_trade::Union{Nothing,Bool}`: set to `true` for only block trades, and to `false` for only ordinary trades. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetTradesEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, is_block_trade::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetTradesEndpointModel` instance.
+- `MyKalshiGetTradesEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetTradesEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetTradesEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -1023,11 +732,7 @@ mutable struct MyKalshiGetTradesEndpointModel <: AbstractKalshiMarketEndpointMod
     is_block_trade::Union{Nothing,Bool}
 
     # methods -
-    MyKalshiGetTradesEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing,
-        max_ts::Union{Nothing,Int64} = nothing, is_block_trade::Union{Nothing,Bool} = nothing
-    ) = new(limit, cursor, ticker, min_ts, max_ts, is_block_trade);
+    MyKalshiGetTradesEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1042,14 +747,11 @@ This endpoint returns the price history of one market, aggregated into fixed int
 - `start_ts::Int64`: the first interval to return, as a unix timestamp in seconds.
 - `end_ts::Int64`: the last interval to return, as a unix timestamp in seconds.
 - `period_interval::Int64`: the length of one interval in minutes: `1`, `60`, or `1440`.
-- `include_latest_before_start::Union{Nothing,Bool}`: `true` prepends the last interval before `start_ts`. Optional; `nothing` leaves it out of the request.
+- `include_latest_before_start::Union{Nothing,Bool}`: whether to prepend the last interval before `start_ts`. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetMarketCandlesticksEndpointModel(; series_ticker::String = "", ticker::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1, include_latest_before_start::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetMarketCandlesticksEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`series_ticker`, `ticker`, `start_ts`, `end_ts`, `period_interval`) is left unset.
+- `MyKalshiGetMarketCandlesticksEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketCandlesticksEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketCandlesticksEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -1062,20 +764,7 @@ mutable struct MyKalshiGetMarketCandlesticksEndpointModel <: AbstractKalshiMarke
     include_latest_before_start::Union{Nothing,Bool}
 
     # methods -
-    function MyKalshiGetMarketCandlesticksEndpointModel(;
-        series_ticker::String = "", ticker::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1,
-        period_interval::Int64 = -1, include_latest_before_start::Union{Nothing,Bool} = nothing
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(series_ticker, "series_ticker", "MyKalshiGetMarketCandlesticksEndpointModel");
-        _assert_required(ticker, "ticker", "MyKalshiGetMarketCandlesticksEndpointModel");
-        _assert_required(start_ts, "start_ts", "MyKalshiGetMarketCandlesticksEndpointModel");
-        _assert_required(end_ts, "end_ts", "MyKalshiGetMarketCandlesticksEndpointModel");
-        _assert_required(period_interval, "period_interval", "MyKalshiGetMarketCandlesticksEndpointModel");
-
-        return new(series_ticker, ticker, start_ts, end_ts, period_interval, include_latest_before_start);
-    end
+    MyKalshiGetMarketCandlesticksEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1088,15 +777,12 @@ This endpoint returns the price history of several markets in one call.
 - `market_tickers::String`: a comma separated list of market tickers.
 - `start_ts::Int64`: the first interval to return, as a unix timestamp in seconds.
 - `end_ts::Int64`: the last interval to return, as a unix timestamp in seconds.
-- `period_interval::Int64`: the length of one interval in minutes: `1`, `60`, or `1440`.
-- `include_latest_before_start::Union{Nothing,Bool}`: `true` prepends the last interval before `start_ts`. Optional; `nothing` leaves it out of the request.
+- `period_interval::Int64`: the length of one interval in minutes, at least `1`.
+- `include_latest_before_start::Union{Nothing,Bool}`: whether to prepend the last interval before `start_ts`. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiBatchGetMarketCandlesticksEndpointModel(; market_tickers::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1, include_latest_before_start::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiBatchGetMarketCandlesticksEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`market_tickers`, `start_ts`, `end_ts`, `period_interval`) is left unset.
+- `MyKalshiBatchGetMarketCandlesticksEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiBatchGetMarketCandlesticksEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiBatchGetMarketCandlesticksEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -1108,19 +794,7 @@ mutable struct MyKalshiBatchGetMarketCandlesticksEndpointModel <: AbstractKalshi
     include_latest_before_start::Union{Nothing,Bool}
 
     # methods -
-    function MyKalshiBatchGetMarketCandlesticksEndpointModel(;
-        market_tickers::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1,
-        include_latest_before_start::Union{Nothing,Bool} = nothing
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(market_tickers, "market_tickers", "MyKalshiBatchGetMarketCandlesticksEndpointModel");
-        _assert_required(start_ts, "start_ts", "MyKalshiBatchGetMarketCandlesticksEndpointModel");
-        _assert_required(end_ts, "end_ts", "MyKalshiBatchGetMarketCandlesticksEndpointModel");
-        _assert_required(period_interval, "period_interval", "MyKalshiBatchGetMarketCandlesticksEndpointModel");
-
-        return new(market_tickers, start_ts, end_ts, period_interval, include_latest_before_start);
-    end
+    MyKalshiBatchGetMarketCandlesticksEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1132,13 +806,13 @@ This endpoint returns the series that match a filter, one row per series.
 ### Fields
 - `category::Union{Nothing,String}`: restrict the result to one category, e.g. `"Economics"`. Optional; `nothing` leaves it out of the request.
 - `tags::Union{Nothing,String}`: a comma separated list of tags. Optional; `nothing` leaves it out of the request.
-- `include_product_metadata::Union{Nothing,Bool}`: `true` adds the product metadata of each series. Optional; `nothing` leaves it out of the request.
-- `include_volume::Union{Nothing,Bool}`: `true` adds the traded volume of each series. Optional; `nothing` leaves it out of the request.
+- `include_product_metadata::Union{Nothing,Bool}`: whether to add the product metadata of each series. Optional; `nothing` leaves it out of the request.
+- `include_volume::Union{Nothing,Bool}`: whether to add the traded volume of each series. Optional; `nothing` leaves it out of the request.
 - `min_updated_ts::Union{Nothing,Int64}`: the earliest update time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetSeriesListEndpointModel(; category::Union{Nothing,String} = nothing, tags::Union{Nothing,String} = nothing, include_product_metadata::Union{Nothing,Bool} = nothing, include_volume::Union{Nothing,Bool} = nothing, min_updated_ts::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetSeriesListEndpointModel` instance.
+- `MyKalshiGetSeriesListEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetSeriesListEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetSeriesListEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -1150,11 +824,7 @@ mutable struct MyKalshiGetSeriesListEndpointModel <: AbstractKalshiMarketEndpoin
     min_updated_ts::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetSeriesListEndpointModel(;
-        category::Union{Nothing,String} = nothing, tags::Union{Nothing,String} = nothing,
-        include_product_metadata::Union{Nothing,Bool} = nothing,
-        include_volume::Union{Nothing,Bool} = nothing, min_updated_ts::Union{Nothing,Int64} = nothing
-    ) = new(category, tags, include_product_metadata, include_volume, min_updated_ts);
+    MyKalshiGetSeriesListEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1165,14 +835,11 @@ This endpoint returns the description of one series: its title, category, and se
 
 ### Fields
 - `series_ticker::String`: the series ticker, e.g. `"KXBTCD"`.
-- `include_volume::Union{Nothing,Bool}`: `true` adds the traded volume of the series. Optional; `nothing` leaves it out of the request.
+- `include_volume::Union{Nothing,Bool}`: whether to add the traded volume of the series. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetSeriesEndpointModel(; series_ticker::String = "", include_volume::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetSeriesEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`series_ticker`) is left unset.
+- `MyKalshiGetSeriesEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetSeriesEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetSeriesEndpointModel <: AbstractKalshiMarketEndpointModel
 
@@ -1181,15 +848,7 @@ mutable struct MyKalshiGetSeriesEndpointModel <: AbstractKalshiMarketEndpointMod
     include_volume::Union{Nothing,Bool}
 
     # methods -
-    function MyKalshiGetSeriesEndpointModel(;
-        series_ticker::String = "", include_volume::Union{Nothing,Bool} = nothing
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(series_ticker, "series_ticker", "MyKalshiGetSeriesEndpointModel");
-
-        return new(series_ticker, include_volume);
-    end
+    MyKalshiGetSeriesEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 # === EVENT ENDPOINT MODELS BELOW HERE ===================================== #
@@ -1210,14 +869,14 @@ you are resuming a download.
 - `status::Union{Nothing,String}`: restrict by status: `"unopened"`, `"open"`, `"closed"`, or `"settled"`. Optional; `nothing` leaves it out of the request.
 - `series_ticker::Union{Nothing,String}`: restrict the result to the events of one series. Optional; `nothing` leaves it out of the request.
 - `tickers::Union{Nothing,String}`: a comma separated list of event tickers. Optional; `nothing` leaves it out of the request.
-- `with_nested_markets::Union{Nothing,Bool}`: `true` nests each event's markets inside the event. Optional; `nothing` leaves it out of the request.
-- `with_milestones::Union{Nothing,Bool}`: `true` adds the milestones related to each event. Optional; `nothing` leaves it out of the request.
+- `with_nested_markets::Union{Nothing,Bool}`: whether to nest each event's markets inside the event. Optional; `nothing` leaves it out of the request.
+- `with_milestones::Union{Nothing,Bool}`: whether to add the milestones related to each event. Optional; `nothing` leaves it out of the request.
 - `min_close_ts::Union{Nothing,Int64}`: the earliest close time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `min_updated_ts::Union{Nothing,Int64}`: the earliest update time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetEventsEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, status::Union{Nothing,String} = nothing, series_ticker::Union{Nothing,String} = nothing, tickers::Union{Nothing,String} = nothing, with_nested_markets::Union{Nothing,Bool} = nothing, with_milestones::Union{Nothing,Bool} = nothing, min_close_ts::Union{Nothing,Int64} = nothing, min_updated_ts::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetEventsEndpointModel` instance.
+- `MyKalshiGetEventsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetEventsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetEventsEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1233,16 +892,7 @@ mutable struct MyKalshiGetEventsEndpointModel <: AbstractKalshiEventEndpointMode
     min_updated_ts::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetEventsEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        status::Union{Nothing,String} = nothing, series_ticker::Union{Nothing,String} = nothing,
-        tickers::Union{Nothing,String} = nothing, with_nested_markets::Union{Nothing,Bool} = nothing,
-        with_milestones::Union{Nothing,Bool} = nothing, min_close_ts::Union{Nothing,Int64} = nothing,
-        min_updated_ts::Union{Nothing,Int64} = nothing
-    ) = new(
-        limit, cursor, status, series_ticker, tickers, with_nested_markets, with_milestones, min_close_ts,
-        min_updated_ts
-    );
+    MyKalshiGetEventsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1253,15 +903,12 @@ This endpoint returns the description of one event, and optionally its markets.
 
 ### Fields
 - `event_ticker::String`: the event ticker, e.g. `"KXBTCD-26DEC31"`.
-- `with_nested_markets::Union{Nothing,Bool}`: `true` nests the event's markets inside the event. Optional; `nothing` leaves it out of the request.
-- `exclude_markets::Union{Nothing,Bool}`: `true` omits the markets entirely. Optional; `nothing` leaves it out of the request.
+- `with_nested_markets::Union{Nothing,Bool}`: whether to nest the event's markets inside the event. Optional; `nothing` leaves it out of the request.
+- `exclude_markets::Union{Nothing,Bool}`: whether to omit the markets entirely. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetEventEndpointModel(; event_ticker::String = "", with_nested_markets::Union{Nothing,Bool} = nothing, exclude_markets::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetEventEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`event_ticker`) is left unset.
+- `MyKalshiGetEventEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetEventEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetEventEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1271,16 +918,7 @@ mutable struct MyKalshiGetEventEndpointModel <: AbstractKalshiEventEndpointModel
     exclude_markets::Union{Nothing,Bool}
 
     # methods -
-    function MyKalshiGetEventEndpointModel(;
-        event_ticker::String = "", with_nested_markets::Union{Nothing,Bool} = nothing,
-        exclude_markets::Union{Nothing,Bool} = nothing
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(event_ticker, "event_ticker", "MyKalshiGetEventEndpointModel");
-
-        return new(event_ticker, with_nested_markets, exclude_markets);
-    end
+    MyKalshiGetEventEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1293,11 +931,8 @@ This endpoint returns the metadata of one event, such as its image and settlemen
 - `event_ticker::String`: the event ticker, e.g. `"KXBTCD-26DEC31"`.
 
 ### Constructors
-- `MyKalshiGetEventMetadataEndpointModel(; event_ticker::String = "")`:
-  returns a new `MyKalshiGetEventMetadataEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`event_ticker`) is left unset.
+- `MyKalshiGetEventMetadataEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetEventMetadataEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetEventMetadataEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1305,15 +940,7 @@ mutable struct MyKalshiGetEventMetadataEndpointModel <: AbstractKalshiEventEndpo
     event_ticker::String
 
     # methods -
-    function MyKalshiGetEventMetadataEndpointModel(;
-        event_ticker::String = ""
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(event_ticker, "event_ticker", "MyKalshiGetEventMetadataEndpointModel");
-
-        return new(event_ticker);
-    end
+    MyKalshiGetEventMetadataEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1328,12 +955,12 @@ you are resuming a download.
 
 ### Fields
 - `event_ticker::Union{Nothing,String}`: restrict the result to one event. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of fee changes on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of fee changes on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetEventFeeChangesEndpointModel(; event_ticker::Union{Nothing,String} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing)`:
-  returns a new `MyKalshiGetEventFeeChangesEndpointModel` instance.
+- `MyKalshiGetEventFeeChangesEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetEventFeeChangesEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetEventFeeChangesEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1343,10 +970,7 @@ mutable struct MyKalshiGetEventFeeChangesEndpointModel <: AbstractKalshiEventEnd
     cursor::Union{Nothing,String}
 
     # methods -
-    MyKalshiGetEventFeeChangesEndpointModel(;
-        event_ticker::Union{Nothing,String} = nothing, limit::Union{Nothing,Int64} = nothing,
-        cursor::Union{Nothing,String} = nothing
-    ) = new(event_ticker, limit, cursor);
+    MyKalshiGetEventFeeChangesEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1360,16 +984,16 @@ results, so you set `limit` for the page size and leave `cursor` alone unless
 you are resuming a download.
 
 ### Fields
-- `limit::Union{Nothing,Int64}`: the largest number of events on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of events on one page, between `1` and `200`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `series_ticker::Union{Nothing,String}`: restrict the result to the events of one series. Optional; `nothing` leaves it out of the request.
 - `collection_ticker::Union{Nothing,String}`: restrict the result to one multivariate collection. Optional; `nothing` leaves it out of the request.
 - `tickers::Union{Nothing,String}`: a comma separated list of event tickers. Optional; `nothing` leaves it out of the request.
-- `with_nested_markets::Union{Nothing,Bool}`: `true` nests each event's markets inside the event. Optional; `nothing` leaves it out of the request.
+- `with_nested_markets::Union{Nothing,Bool}`: whether to nest each event's markets inside the event. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetMultivariateEventsEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, series_ticker::Union{Nothing,String} = nothing, collection_ticker::Union{Nothing,String} = nothing, tickers::Union{Nothing,String} = nothing, with_nested_markets::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetMultivariateEventsEndpointModel` instance.
+- `MyKalshiGetMultivariateEventsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMultivariateEventsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMultivariateEventsEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1382,11 +1006,7 @@ mutable struct MyKalshiGetMultivariateEventsEndpointModel <: AbstractKalshiEvent
     with_nested_markets::Union{Nothing,Bool}
 
     # methods -
-    MyKalshiGetMultivariateEventsEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        series_ticker::Union{Nothing,String} = nothing, collection_ticker::Union{Nothing,String} = nothing,
-        tickers::Union{Nothing,String} = nothing, with_nested_markets::Union{Nothing,Bool} = nothing
-    ) = new(limit, cursor, series_ticker, collection_ticker, tickers, with_nested_markets);
+    MyKalshiGetMultivariateEventsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1403,11 +1023,8 @@ This endpoint returns the price history of every market in one event.
 - `period_interval::Int64`: the length of one interval in minutes: `1`, `60`, or `1440`.
 
 ### Constructors
-- `MyKalshiGetMarketCandlesticksByEventEndpointModel(; series_ticker::String = "", ticker::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1)`:
-  returns a new `MyKalshiGetMarketCandlesticksByEventEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`series_ticker`, `ticker`, `start_ts`, `end_ts`, `period_interval`) is left unset.
+- `MyKalshiGetMarketCandlesticksByEventEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketCandlesticksByEventEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketCandlesticksByEventEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1419,20 +1036,7 @@ mutable struct MyKalshiGetMarketCandlesticksByEventEndpointModel <: AbstractKals
     period_interval::Int64
 
     # methods -
-    function MyKalshiGetMarketCandlesticksByEventEndpointModel(;
-        series_ticker::String = "", ticker::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1,
-        period_interval::Int64 = -1
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(series_ticker, "series_ticker", "MyKalshiGetMarketCandlesticksByEventEndpointModel");
-        _assert_required(ticker, "ticker", "MyKalshiGetMarketCandlesticksByEventEndpointModel");
-        _assert_required(start_ts, "start_ts", "MyKalshiGetMarketCandlesticksByEventEndpointModel");
-        _assert_required(end_ts, "end_ts", "MyKalshiGetMarketCandlesticksByEventEndpointModel");
-        _assert_required(period_interval, "period_interval", "MyKalshiGetMarketCandlesticksByEventEndpointModel");
-
-        return new(series_ticker, ticker, start_ts, end_ts, period_interval);
-    end
+    MyKalshiGetMarketCandlesticksByEventEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1447,14 +1051,11 @@ This endpoint returns the history of the forecast percentiles of one event.
 - `percentiles::String`: a comma separated list of percentiles, e.g. `"10,50,90"`.
 - `start_ts::Int64`: the first interval to return, as a unix timestamp in seconds.
 - `end_ts::Int64`: the last interval to return, as a unix timestamp in seconds.
-- `period_interval::Int64`: the length of one interval in minutes: `1`, `60`, or `1440`.
+- `period_interval::Int64`: the length of one interval in minutes: `0`, `1`, `60`, or `1440`.
 
 ### Constructors
-- `MyKalshiGetEventForecastPercentilesHistoryEndpointModel(; series_ticker::String = "", ticker::String = "", percentiles::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1)`:
-  returns a new `MyKalshiGetEventForecastPercentilesHistoryEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`series_ticker`, `ticker`, `percentiles`, `start_ts`, `end_ts`, `period_interval`) is left unset.
+- `MyKalshiGetEventForecastPercentilesHistoryEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetEventForecastPercentilesHistoryEndpointModel <: AbstractKalshiEventEndpointModel
 
@@ -1467,21 +1068,7 @@ mutable struct MyKalshiGetEventForecastPercentilesHistoryEndpointModel <: Abstra
     period_interval::Int64
 
     # methods -
-    function MyKalshiGetEventForecastPercentilesHistoryEndpointModel(;
-        series_ticker::String = "", ticker::String = "", percentiles::String = "", start_ts::Int64 = -1,
-        end_ts::Int64 = -1, period_interval::Int64 = -1
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(series_ticker, "series_ticker", "MyKalshiGetEventForecastPercentilesHistoryEndpointModel");
-        _assert_required(ticker, "ticker", "MyKalshiGetEventForecastPercentilesHistoryEndpointModel");
-        _assert_required(percentiles, "percentiles", "MyKalshiGetEventForecastPercentilesHistoryEndpointModel");
-        _assert_required(start_ts, "start_ts", "MyKalshiGetEventForecastPercentilesHistoryEndpointModel");
-        _assert_required(end_ts, "end_ts", "MyKalshiGetEventForecastPercentilesHistoryEndpointModel");
-        _assert_required(period_interval, "period_interval", "MyKalshiGetEventForecastPercentilesHistoryEndpointModel");
-
-        return new(series_ticker, ticker, percentiles, start_ts, end_ts, period_interval);
-    end
+    MyKalshiGetEventForecastPercentilesHistoryEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 # === HISTORICAL ENDPOINT MODELS BELOW HERE ================================ #
@@ -1495,16 +1082,13 @@ This endpoint returns the timestamp before which the historical endpoints are au
 This endpoint takes no parameters.
 
 ### Constructors
-- `MyKalshiGetHistoricalCutoffEndpointModel()`:
-  returns a new `MyKalshiGetHistoricalCutoffEndpointModel` instance.
+- `MyKalshiGetHistoricalCutoffEndpointModel()`: returns the model. This endpoint takes no parameters, so the model has
+  no fields, and `build(MyKalshiGetHistoricalCutoffEndpointModel)` returns the same model.
 """
 mutable struct MyKalshiGetHistoricalCutoffEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
-    # data -
-    # this endpoint takes no parameters -
-
     # methods -
-    MyKalshiGetHistoricalCutoffEndpointModel() = new();
+    MyKalshiGetHistoricalCutoffEndpointModel() = new(); # this endpoint takes no parameters, so there are no fields
 end
 
 """
@@ -1518,16 +1102,16 @@ results, so you set `limit` for the page size and leave `cursor` alone unless
 you are resuming a download.
 
 ### Fields
-- `limit::Union{Nothing,Int64}`: the largest number of markets on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of markets on one page, between `0` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `tickers::Union{Nothing,String}`: a comma separated list of market tickers. Optional; `nothing` leaves it out of the request.
 - `event_ticker::Union{Nothing,String}`: restrict the result to the markets of one event. Optional; `nothing` leaves it out of the request.
 - `series_ticker::Union{Nothing,String}`: restrict the result to the markets of one series. Optional; `nothing` leaves it out of the request.
-- `mve_filter::Union{Nothing,String}`: how to treat multivariate event markets. Optional; `nothing` leaves it out of the request.
+- `mve_filter::Union{Nothing,String}`: leave the multivariate event (combo) markets out of the result. The only value is `"exclude"`. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetHistoricalMarketsEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, tickers::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, series_ticker::Union{Nothing,String} = nothing, mve_filter::Union{Nothing,String} = nothing)`:
-  returns a new `MyKalshiGetHistoricalMarketsEndpointModel` instance.
+- `MyKalshiGetHistoricalMarketsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetHistoricalMarketsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetHistoricalMarketsEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1540,11 +1124,7 @@ mutable struct MyKalshiGetHistoricalMarketsEndpointModel <: AbstractKalshiHistor
     mve_filter::Union{Nothing,String}
 
     # methods -
-    MyKalshiGetHistoricalMarketsEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        tickers::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing,
-        series_ticker::Union{Nothing,String} = nothing, mve_filter::Union{Nothing,String} = nothing
-    ) = new(limit, cursor, tickers, event_ticker, series_ticker, mve_filter);
+    MyKalshiGetHistoricalMarketsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1557,11 +1137,8 @@ This endpoint returns one settled market from the historical archive.
 - `ticker::String`: the market ticker, e.g. `"KXBTCD-25DEC31-T100000"`.
 
 ### Constructors
-- `MyKalshiGetHistoricalMarketEndpointModel(; ticker::String = "")`:
-  returns a new `MyKalshiGetHistoricalMarketEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`ticker`) is left unset.
+- `MyKalshiGetHistoricalMarketEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetHistoricalMarketEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetHistoricalMarketEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1569,15 +1146,7 @@ mutable struct MyKalshiGetHistoricalMarketEndpointModel <: AbstractKalshiHistori
     ticker::String
 
     # methods -
-    function MyKalshiGetHistoricalMarketEndpointModel(;
-        ticker::String = ""
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(ticker, "ticker", "MyKalshiGetHistoricalMarketEndpointModel");
-
-        return new(ticker);
-    end
+    MyKalshiGetHistoricalMarketEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1593,11 +1162,8 @@ This endpoint returns the archived price history of one settled market.
 - `period_interval::Int64`: the length of one interval in minutes: `1`, `60`, or `1440`.
 
 ### Constructors
-- `MyKalshiGetMarketCandlesticksHistoricalEndpointModel(; ticker::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1)`:
-  returns a new `MyKalshiGetMarketCandlesticksHistoricalEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`ticker`, `start_ts`, `end_ts`, `period_interval`) is left unset.
+- `MyKalshiGetMarketCandlesticksHistoricalEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetMarketCandlesticksHistoricalEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetMarketCandlesticksHistoricalEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1608,18 +1174,7 @@ mutable struct MyKalshiGetMarketCandlesticksHistoricalEndpointModel <: AbstractK
     period_interval::Int64
 
     # methods -
-    function MyKalshiGetMarketCandlesticksHistoricalEndpointModel(;
-        ticker::String = "", start_ts::Int64 = -1, end_ts::Int64 = -1, period_interval::Int64 = -1
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(ticker, "ticker", "MyKalshiGetMarketCandlesticksHistoricalEndpointModel");
-        _assert_required(start_ts, "start_ts", "MyKalshiGetMarketCandlesticksHistoricalEndpointModel");
-        _assert_required(end_ts, "end_ts", "MyKalshiGetMarketCandlesticksHistoricalEndpointModel");
-        _assert_required(period_interval, "period_interval", "MyKalshiGetMarketCandlesticksHistoricalEndpointModel");
-
-        return new(ticker, start_ts, end_ts, period_interval);
-    end
+    MyKalshiGetMarketCandlesticksHistoricalEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1636,13 +1191,13 @@ you are resuming a download.
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `min_ts::Union{Nothing,Int64}`: the earliest trade time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_ts::Union{Nothing,Int64}`: the latest trade time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of trades on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of trades on one page, between `0` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
-- `is_block_trade::Union{Nothing,Bool}`: `true` returns only block trades, `false` only ordinary trades. Optional; `nothing` leaves it out of the request.
+- `is_block_trade::Union{Nothing,Bool}`: set to `true` for only block trades, and to `false` for only ordinary trades. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetTradesHistoricalEndpointModel(; ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, is_block_trade::Union{Nothing,Bool} = nothing)`:
-  returns a new `MyKalshiGetTradesHistoricalEndpointModel` instance.
+- `MyKalshiGetTradesHistoricalEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetTradesHistoricalEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetTradesHistoricalEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1655,11 +1210,7 @@ mutable struct MyKalshiGetTradesHistoricalEndpointModel <: AbstractKalshiHistori
     is_block_trade::Union{Nothing,Bool}
 
     # methods -
-    MyKalshiGetTradesHistoricalEndpointModel(;
-        ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing,
-        max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing,
-        cursor::Union{Nothing,String} = nothing, is_block_trade::Union{Nothing,Bool} = nothing
-    ) = new(ticker, min_ts, max_ts, limit, cursor, is_block_trade);
+    MyKalshiGetTradesHistoricalEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1676,13 +1227,13 @@ you are resuming a download.
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `min_ts::Union{Nothing,Int64}`: the earliest order time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_ts::Union{Nothing,Int64}`: the latest order time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of orders on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of orders on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetHistoricalOrdersEndpointModel(; ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetHistoricalOrdersEndpointModel` instance.
+- `MyKalshiGetHistoricalOrdersEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetHistoricalOrdersEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetHistoricalOrdersEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1695,11 +1246,7 @@ mutable struct MyKalshiGetHistoricalOrdersEndpointModel <: AbstractKalshiHistori
     subaccount::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetHistoricalOrdersEndpointModel(;
-        ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing,
-        max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing,
-        cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing
-    ) = new(ticker, min_ts, max_ts, limit, cursor, subaccount);
+    MyKalshiGetHistoricalOrdersEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1716,13 +1263,13 @@ you are resuming a download.
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `min_ts::Union{Nothing,Int64}`: the earliest fill time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_ts::Union{Nothing,Int64}`: the latest fill time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of fills on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of fills on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetFillsHistoricalEndpointModel(; ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetFillsHistoricalEndpointModel` instance.
+- `MyKalshiGetFillsHistoricalEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetFillsHistoricalEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetFillsHistoricalEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1735,11 +1282,7 @@ mutable struct MyKalshiGetFillsHistoricalEndpointModel <: AbstractKalshiHistoric
     subaccount::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetFillsHistoricalEndpointModel(;
-        ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing,
-        max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing,
-        cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing
-    ) = new(ticker, min_ts, max_ts, limit, cursor, subaccount);
+    MyKalshiGetFillsHistoricalEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1755,13 +1298,13 @@ you are resuming a download.
 ### Fields
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `event_ticker::Union{Nothing,String}`: restrict the result to one event. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of positions on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of positions on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetHistoricalPositionsEndpointModel(; ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetHistoricalPositionsEndpointModel` instance.
+- `MyKalshiGetHistoricalPositionsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetHistoricalPositionsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetHistoricalPositionsEndpointModel <: AbstractKalshiHistoricalEndpointModel
 
@@ -1773,11 +1316,7 @@ mutable struct MyKalshiGetHistoricalPositionsEndpointModel <: AbstractKalshiHist
     subaccount::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetHistoricalPositionsEndpointModel(;
-        ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing,
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing
-    ) = new(ticker, event_ticker, limit, cursor, subaccount);
+    MyKalshiGetHistoricalPositionsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 # === PORTFOLIO ENDPOINT MODELS BELOW HERE ================================= #
@@ -1793,8 +1332,8 @@ This endpoint returns the cash balance of your account, in dollars.
 - `exchange_index::Union{Nothing,Int64}`: the exchange instance to read. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetBalanceEndpointModel(; subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetBalanceEndpointModel` instance.
+- `MyKalshiGetBalanceEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetBalanceEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetBalanceEndpointModel <: AbstractKalshiPortfolioEndpointModel
 
@@ -1803,9 +1342,7 @@ mutable struct MyKalshiGetBalanceEndpointModel <: AbstractKalshiPortfolioEndpoin
     exchange_index::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetBalanceEndpointModel(;
-        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing
-    ) = new(subaccount, exchange_index);
+    MyKalshiGetBalanceEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1819,18 +1356,19 @@ results, so you set `limit` for the page size and leave `cursor` alone unless
 you are resuming a download.
 
 ### Fields
-- `limit::Union{Nothing,Int64}`: the largest number of positions on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of positions on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `event_ticker::Union{Nothing,String}`: restrict the result to one event. Optional; `nothing` leaves it out of the request.
 - `count_filter::Union{Nothing,String}`: restrict by what is non zero, e.g. `"position"`. Optional; `nothing` leaves it out of the request.
-- `settlement_status::Union{Nothing,String}`: restrict by settlement status. Optional; `nothing` leaves it out of the request.
+- `settlement_status::Union{Nothing,String}`: restrict by settlement status: `"unsettled"`, `"settled"`, or `"all"`. Optional; `nothing` leaves it out of the request.
+- `sort_by::Union{Nothing,String}`: sort the positions by event ticker. The only value is `"event_ticker"`. Optional; `nothing` leaves it out of the request.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 - `exchange_index::Union{Nothing,Int64}`: the exchange instance to read. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetPositionsEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, count_filter::Union{Nothing,String} = nothing, settlement_status::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetPositionsEndpointModel` instance.
+- `MyKalshiGetPositionsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetPositionsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetPositionsEndpointModel <: AbstractKalshiPortfolioEndpointModel
 
@@ -1841,16 +1379,12 @@ mutable struct MyKalshiGetPositionsEndpointModel <: AbstractKalshiPortfolioEndpo
     event_ticker::Union{Nothing,String}
     count_filter::Union{Nothing,String}
     settlement_status::Union{Nothing,String}
+    sort_by::Union{Nothing,String}
     subaccount::Union{Nothing,Int64}
     exchange_index::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetPositionsEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing,
-        count_filter::Union{Nothing,String} = nothing, settlement_status::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing
-    ) = new(limit, cursor, ticker, event_ticker, count_filter, settlement_status, subaccount, exchange_index);
+    MyKalshiGetPositionsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1868,14 +1402,14 @@ you are resuming a download.
 - `order_id::Union{Nothing,String}`: restrict the result to the fills of one order. Optional; `nothing` leaves it out of the request.
 - `min_ts::Union{Nothing,Int64}`: the earliest fill time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_ts::Union{Nothing,Int64}`: the latest fill time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of fills on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of fills on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 - `exchange_index::Union{Nothing,Int64}`: the exchange instance to read. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetFillsEndpointModel(; ticker::Union{Nothing,String} = nothing, order_id::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetFillsEndpointModel` instance.
+- `MyKalshiGetFillsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetFillsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetFillsEndpointModel <: AbstractKalshiPortfolioEndpointModel
 
@@ -1890,12 +1424,7 @@ mutable struct MyKalshiGetFillsEndpointModel <: AbstractKalshiPortfolioEndpointM
     exchange_index::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetFillsEndpointModel(;
-        ticker::Union{Nothing,String} = nothing, order_id::Union{Nothing,String} = nothing,
-        min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing,
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing
-    ) = new(ticker, order_id, min_ts, max_ts, limit, cursor, subaccount, exchange_index);
+    MyKalshiGetFillsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -1909,7 +1438,7 @@ results, so you set `limit` for the page size and leave `cursor` alone unless
 you are resuming a download.
 
 ### Fields
-- `limit::Union{Nothing,Int64}`: the largest number of settlements on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of settlements on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `ticker::Union{Nothing,String}`: restrict the result to one market. Optional; `nothing` leaves it out of the request.
 - `event_ticker::Union{Nothing,String}`: restrict the result to one event. Optional; `nothing` leaves it out of the request.
@@ -1918,8 +1447,8 @@ you are resuming a download.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetSettlementsEndpointModel(; limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, subaccount::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetSettlementsEndpointModel` instance.
+- `MyKalshiGetSettlementsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetSettlementsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetSettlementsEndpointModel <: AbstractKalshiPortfolioEndpointModel
 
@@ -1933,12 +1462,7 @@ mutable struct MyKalshiGetSettlementsEndpointModel <: AbstractKalshiPortfolioEnd
     subaccount::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetSettlementsEndpointModel(;
-        limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing,
-        ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing,
-        min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing
-    ) = new(limit, cursor, ticker, event_ticker, min_ts, max_ts, subaccount);
+    MyKalshiGetSettlementsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 # === TRADING ENDPOINT MODELS BELOW HERE =================================== #
@@ -1959,14 +1483,14 @@ you are resuming a download.
 - `status::Union{Nothing,String}`: restrict by status, e.g. `"resting"`, `"canceled"`, `"executed"`. Optional; `nothing` leaves it out of the request.
 - `min_ts::Union{Nothing,Int64}`: the earliest order time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
 - `max_ts::Union{Nothing,Int64}`: the latest order time, as a unix timestamp in seconds. Optional; `nothing` leaves it out of the request.
-- `limit::Union{Nothing,Int64}`: the largest number of orders on one page. Optional; `nothing` leaves it out of the request.
+- `limit::Union{Nothing,Int64}`: the largest number of orders on one page, between `1` and `1000`. Optional; `nothing` leaves it out of the request.
 - `cursor::Union{Nothing,String}`: the page to read; `api` follows the pages for you. Optional; `nothing` leaves it out of the request.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 - `exchange_index::Union{Nothing,Int64}`: the exchange instance to read. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetOrdersEndpointModel(; ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, status::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing, max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing, cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetOrdersEndpointModel` instance.
+- `MyKalshiGetOrdersEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetOrdersEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -1982,13 +1506,7 @@ mutable struct MyKalshiGetOrdersEndpointModel <: AbstractKalshiTradingEndpointMo
     exchange_index::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetOrdersEndpointModel(;
-        ticker::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing,
-        status::Union{Nothing,String} = nothing, min_ts::Union{Nothing,Int64} = nothing,
-        max_ts::Union{Nothing,Int64} = nothing, limit::Union{Nothing,Int64} = nothing,
-        cursor::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing,
-        exchange_index::Union{Nothing,Int64} = nothing
-    ) = new(ticker, event_ticker, status, min_ts, max_ts, limit, cursor, subaccount, exchange_index);
+    MyKalshiGetOrdersEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2001,11 +1519,8 @@ This endpoint returns one of your orders.
 - `order_id::String`: the identifier the exchange gave the order.
 
 ### Constructors
-- `MyKalshiGetOrderEndpointModel(; order_id::String = "")`:
-  returns a new `MyKalshiGetOrderEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`order_id`) is left unset.
+- `MyKalshiGetOrderEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetOrderEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2013,15 +1528,7 @@ mutable struct MyKalshiGetOrderEndpointModel <: AbstractKalshiTradingEndpointMod
     order_id::String
 
     # methods -
-    function MyKalshiGetOrderEndpointModel(;
-        order_id::String = ""
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(order_id, "order_id", "MyKalshiGetOrderEndpointModel");
-
-        return new(order_id);
-    end
+    MyKalshiGetOrderEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2036,8 +1543,8 @@ This endpoint returns where each of your resting orders sits in its price queue.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to read, when your account has more than one. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiGetOrderQueuePositionsEndpointModel(; market_tickers::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiGetOrderQueuePositionsEndpointModel` instance.
+- `MyKalshiGetOrderQueuePositionsEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetOrderQueuePositionsEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetOrderQueuePositionsEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2047,10 +1554,7 @@ mutable struct MyKalshiGetOrderQueuePositionsEndpointModel <: AbstractKalshiTrad
     subaccount::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiGetOrderQueuePositionsEndpointModel(;
-        market_tickers::Union{Nothing,String} = nothing, event_ticker::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing
-    ) = new(market_tickers, event_ticker, subaccount);
+    MyKalshiGetOrderQueuePositionsEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2063,11 +1567,8 @@ This endpoint returns where one resting order sits in its price queue.
 - `order_id::String`: the identifier the exchange gave the order.
 
 ### Constructors
-- `MyKalshiGetOrderQueuePositionEndpointModel(; order_id::String = "")`:
-  returns a new `MyKalshiGetOrderQueuePositionEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`order_id`) is left unset.
+- `MyKalshiGetOrderQueuePositionEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiGetOrderQueuePositionEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiGetOrderQueuePositionEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2075,15 +1576,7 @@ mutable struct MyKalshiGetOrderQueuePositionEndpointModel <: AbstractKalshiTradi
     order_id::String
 
     # methods -
-    function MyKalshiGetOrderQueuePositionEndpointModel(;
-        order_id::String = ""
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(order_id, "order_id", "MyKalshiGetOrderQueuePositionEndpointModel");
-
-        return new(order_id);
-    end
+    MyKalshiGetOrderQueuePositionEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2099,11 +1592,8 @@ This endpoint **writes**. It sends the `payload` field as the JSON body of a
 - `payload::Dict{String,Any}`: the JSON body of the request, as a dictionary.
 
 ### Constructors
-- `MyKalshiCreateOrderEndpointModel(; payload::Dict{String,Any} = Dict{String,Any}())`:
-  returns a new `MyKalshiCreateOrderEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`payload`) is left unset.
+- `MyKalshiCreateOrderEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiCreateOrderEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiCreateOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2111,15 +1601,7 @@ mutable struct MyKalshiCreateOrderEndpointModel <: AbstractKalshiTradingEndpoint
     payload::Dict{String,Any}
 
     # methods -
-    function MyKalshiCreateOrderEndpointModel(;
-        payload::Dict{String,Any} = Dict{String,Any}()
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(payload, "payload", "MyKalshiCreateOrderEndpointModel");
-
-        return new(payload);
-    end
+    MyKalshiCreateOrderEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2135,11 +1617,8 @@ This endpoint **writes**. It sends the `payload` field as the JSON body of a
 - `payload::Dict{String,Any}`: the JSON body of the request, as a dictionary.
 
 ### Constructors
-- `MyKalshiBatchCreateOrdersEndpointModel(; payload::Dict{String,Any} = Dict{String,Any}())`:
-  returns a new `MyKalshiBatchCreateOrdersEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`payload`) is left unset.
+- `MyKalshiBatchCreateOrdersEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiBatchCreateOrdersEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiBatchCreateOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2147,15 +1626,7 @@ mutable struct MyKalshiBatchCreateOrdersEndpointModel <: AbstractKalshiTradingEn
     payload::Dict{String,Any}
 
     # methods -
-    function MyKalshiBatchCreateOrdersEndpointModel(;
-        payload::Dict{String,Any} = Dict{String,Any}()
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(payload, "payload", "MyKalshiBatchCreateOrdersEndpointModel");
-
-        return new(payload);
-    end
+    MyKalshiBatchCreateOrdersEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2175,11 +1646,8 @@ string. It is never paginated.
 - `exchange_index::Union{Nothing,Int64}`: the exchange instance of the order. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiCancelOrderEndpointModel(; order_id::String = "", market_ticker::Union{Nothing,String} = nothing, subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiCancelOrderEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`order_id`) is left unset.
+- `MyKalshiCancelOrderEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiCancelOrderEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiCancelOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2190,16 +1658,7 @@ mutable struct MyKalshiCancelOrderEndpointModel <: AbstractKalshiTradingEndpoint
     exchange_index::Union{Nothing,Int64}
 
     # methods -
-    function MyKalshiCancelOrderEndpointModel(;
-        order_id::String = "", market_ticker::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(order_id, "order_id", "MyKalshiCancelOrderEndpointModel");
-
-        return new(order_id, market_ticker, subaccount, exchange_index);
-    end
+    MyKalshiCancelOrderEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2215,11 +1674,8 @@ This endpoint **writes**. It sends the `payload` field as the JSON body of a
 - `payload::Dict{String,Any}`: the JSON body of the request, as a dictionary.
 
 ### Constructors
-- `MyKalshiBatchCancelOrdersEndpointModel(; payload::Dict{String,Any} = Dict{String,Any}())`:
-  returns a new `MyKalshiBatchCancelOrdersEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`payload`) is left unset.
+- `MyKalshiBatchCancelOrdersEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiBatchCancelOrdersEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiBatchCancelOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2227,15 +1683,7 @@ mutable struct MyKalshiBatchCancelOrdersEndpointModel <: AbstractKalshiTradingEn
     payload::Dict{String,Any}
 
     # methods -
-    function MyKalshiBatchCancelOrdersEndpointModel(;
-        payload::Dict{String,Any} = Dict{String,Any}()
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(payload, "payload", "MyKalshiBatchCancelOrdersEndpointModel");
-
-        return new(payload);
-    end
+    MyKalshiBatchCancelOrdersEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2251,8 +1699,8 @@ optional `subaccount` field goes into the query string. It is never paginated.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to clear, when your account has more than one. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
-- `MyKalshiCancelAllOrdersEndpointModel(; subaccount::Union{Nothing,Int64} = nothing)`:
-  returns a new `MyKalshiCancelAllOrdersEndpointModel` instance.
+- `MyKalshiCancelAllOrdersEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiCancelAllOrdersEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiCancelAllOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2260,9 +1708,7 @@ mutable struct MyKalshiCancelAllOrdersEndpointModel <: AbstractKalshiTradingEndp
     subaccount::Union{Nothing,Int64}
 
     # methods -
-    MyKalshiCancelAllOrdersEndpointModel(;
-        subaccount::Union{Nothing,Int64} = nothing
-    ) = new(subaccount);
+    MyKalshiCancelAllOrdersEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2280,11 +1726,8 @@ This endpoint **writes**. It sends the `payload` field as the JSON body of a
 - `payload::Dict{String,Any}`: the JSON body of the request, as a dictionary.
 
 ### Constructors
-- `MyKalshiAmendOrderEndpointModel(; order_id::String = "", subaccount::Union{Nothing,Int64} = nothing, payload::Dict{String,Any} = Dict{String,Any}())`:
-  returns a new `MyKalshiAmendOrderEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`order_id`, `payload`) is left unset.
+- `MyKalshiAmendOrderEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiAmendOrderEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiAmendOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2294,17 +1737,7 @@ mutable struct MyKalshiAmendOrderEndpointModel <: AbstractKalshiTradingEndpointM
     payload::Dict{String,Any}
 
     # methods -
-    function MyKalshiAmendOrderEndpointModel(;
-        order_id::String = "", subaccount::Union{Nothing,Int64} = nothing,
-        payload::Dict{String,Any} = Dict{String,Any}()
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(order_id, "order_id", "MyKalshiAmendOrderEndpointModel");
-        _assert_required(payload, "payload", "MyKalshiAmendOrderEndpointModel");
-
-        return new(order_id, subaccount, payload);
-    end
+    MyKalshiAmendOrderEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 """
@@ -2322,11 +1755,8 @@ This endpoint **writes**. It sends the `payload` field as the JSON body of a
 - `payload::Dict{String,Any}`: the JSON body of the request, as a dictionary.
 
 ### Constructors
-- `MyKalshiDecreaseOrderEndpointModel(; order_id::String = "", subaccount::Union{Nothing,Int64} = nothing, payload::Dict{String,Any} = Dict{String,Any}())`:
-  returns a new `MyKalshiDecreaseOrderEndpointModel` instance.
-
-### Throws
-- `ArgumentError`: when a required field (`order_id`, `payload`) is left unset.
+- `MyKalshiDecreaseOrderEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
+  `build(MyKalshiDecreaseOrderEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
 """
 mutable struct MyKalshiDecreaseOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
@@ -2336,17 +1766,7 @@ mutable struct MyKalshiDecreaseOrderEndpointModel <: AbstractKalshiTradingEndpoi
     payload::Dict{String,Any}
 
     # methods -
-    function MyKalshiDecreaseOrderEndpointModel(;
-        order_id::String = "", subaccount::Union{Nothing,Int64} = nothing,
-        payload::Dict{String,Any} = Dict{String,Any}()
-        )
-
-        # check the required fields before we hand back a model that cannot build a request -
-        _assert_required(order_id, "order_id", "MyKalshiDecreaseOrderEndpointModel");
-        _assert_required(payload, "payload", "MyKalshiDecreaseOrderEndpointModel");
-
-        return new(order_id, subaccount, payload);
-    end
+    MyKalshiDecreaseOrderEndpointModel() = new(); # empty, the build method sets the fields
 end
 
 # --- PUBLIC METHODS ABOVE HERE ----------------------------------------------------------------------------- #

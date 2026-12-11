@@ -6,8 +6,8 @@ sends it.
 ```julia
 client = load_client();
 
-model = MyKalshiGetMarketOrderbookEndpointModel(ticker = "KXBTCD-26DEC31-T100000",
-    depth = 10);
+model = build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = "KXBTCD-26DEC31-T100000",
+    depth = 10));
 
 url(client, model)        # safe to print: nothing secret is in a Kalshi URL
 book = api(client, model) # the table
@@ -31,7 +31,7 @@ the next page. [`api`](@ref) follows the cursor and merges the pages, so reading
 the whole trade tape of a market is one call rather than a loop:
 
 ```julia
-tape = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000));
+tape = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit = 1000)));
 ```
 
 The **Pages** column on each endpoint page says which endpoints this applies to.
@@ -42,14 +42,14 @@ returns carries the cursor to resume from in its metadata:
 ```julia
 using DataFrames
 
-head = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000);
+head = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit = 1000));
     max_pages = 5);
 
 next_cursor = metadata(head, "next_cursor", nothing);
 
 # later, or in another session
-rest = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000,
-    cursor = next_cursor));
+rest = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit = 1000,
+    cursor = next_cursor)));
 ```
 
 [`cursor`](@ref) reads a cursor out of a parsed response by hand. You need it

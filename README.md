@@ -60,8 +60,8 @@ using KalshiSDK
 
 client = load_client();
 
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(
-    ticker = "KXBTCD-26DEC31-T100000", depth = 10));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (
+    ticker = "KXBTCD-26DEC31-T100000", depth = 10)));
 
 yes_prices = book[book.side .== "yes", :price];
 no_prices  = book[book.side .== "no", :price];
@@ -113,7 +113,7 @@ is a payload rather than an endpoint.
 call:
 
 ```julia
-tape = api(client, MyKalshiGetTradesEndpointModel(ticker = ticker, limit = 1000));
+tape = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit = 1000)));
 ```
 
 `max_pages` caps a long download, and the table carries the cursor to resume
@@ -145,14 +145,14 @@ where you expected values, get the parsed payload and compare the keys.
 ## Trading
 
 ```julia
-order = submit(client, MyKalshiLimitOrderModel(ticker = ticker,
-    action = "buy", side = "yes", count = 1.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
+    action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
 order = decrease(client, order; reduce_by = 1.0);
 order = cancel(client, order);
 ```
 
-Prices are in dollars here too — `0.42`, not `42` — and the constructor rejects
+Prices are in dollars here too — `0.42`, not `42` — and the `build` method rejects
 anything outside the open interval from zero to one, which catches a price given
 in cents. A count is a `Float64`, since Kalshi supports fractional contracts down
 to `0.01`. `submit`, `amend`, `decrease`, `cancel`, and `cancelall` are the five

@@ -47,21 +47,75 @@ AbstractKalshiTradingEndpointModel
 AbstractKalshiOrderModel
 ```
 
-## Required and optional fields
+## Building a model
 
-A required field is typed directly and the constructor **throws** when it is
-left unset, because an empty required field builds a URL that cannot work: an
-empty ticker gives the path `/markets//orderbook`, which fails at the exchange
-with a message that does not say what you did wrong.
+Every model is made with [`build`](@ref). The first argument is the type of the
+model, and the second is a `NamedTuple` that holds the data of the request:
 
 ```julia
-MyKalshiGetMarketEndpointModel()
-# ArgumentError: MyKalshiGetMarketEndpointModel needs the ticker field: it is
-# required, and it is empty. Pass ticker = ... to the constructor.
+model = build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = "KXBTCD-26DEC31-T100000",
+    depth = 10));
 ```
 
-An optional field is typed `Union{Nothing,T}`, defaults to `nothing`, and is
-left out of the query string entirely, so the exchange applies its own default.
+A `NamedTuple` with one key needs a comma after the value. Julia reads
+`(ticker = "M1")` as the text `"M1"` in parentheses, and `(ticker = "M1",)` as a
+`NamedTuple`:
+
+```julia
+model = build(MyKalshiGetMarketEndpointModel, (ticker = "KXBTCD-26DEC31-T100000",));
+```
+
+A model whose keys are all optional, and a model that takes no parameters, can be
+built from no data:
+
+```julia
+model = build(MyKalshiGetMarketsEndpointModel);         # every market, no filter
+model = build(MyKalshiGetExchangeStatusEndpointModel);  # this endpoint takes no parameters
+```
+
+The `build` method of each model is documented beside the model on the pages
+under **Endpoints**, with the keys the model takes.
+
+```@docs
+build(::Type{<:Union{AbstractKalshiEndpointModel,AbstractKalshiOrderModel}})
+build(::Type{<:Union{AbstractKalshiEndpointModel,AbstractKalshiOrderModel}}, ::Any)
+```
+
+## What build checks
+
+The `build` method checks the data before it returns the model, and throws an
+`ArgumentError` that names the model, the key, and the value:
+
+- **A key the model does not have.** A `NamedTuple` takes any key, so a misspelled key such as `limt` would otherwise be dropped, and the request would go out without the filter.
+- **A required key that is missing.** A required field is typed directly, e.g. `ticker::String`.
+- **A value of the wrong type.** Text for a number, a number for text, or `true` for a number.
+- **A value outside the limits of the exchange.** Blank text, a negative number, a page size outside the range the endpoint takes, a value that is not in the list the exchange publishes for the key, or a range of time that ends before it starts.
+- **A ticker or an order id that would change the path of the URL.** A blank ticker gives the path `/markets/`, which is the path of a different endpoint.
+
+```julia
+build(MyKalshiGetMarketEndpointModel)
+# ArgumentError: MyKalshiGetMarketEndpointModel needs the ticker key: it is required, and
+# the data does not have it. Add ticker = ... to the NamedTuple that you pass to build(...).
+
+build(MyKalshiGetMarketsEndpointModel, (status = "opne",))
+# ArgumentError: MyKalshiGetMarketsEndpointModel got status = "opne", which is not one of
+# "unopened", "open", "paused", "closed", "settled".
+```
+
+The exchange answers some of these mistakes with no error. The exchange ignores
+a `mve_filter` value that it does not know and returns unfiltered markets, and a
+range of close times that ends before it starts returns no markets, so the check
+in `build` is the only place the mistake shows.
+
+An optional field is typed `Union{Nothing,T}`. A key that the data leaves out
+becomes `nothing`, and a field that is `nothing` is left out of the query
+string, so the exchange applies its own default.
+
+The models are mutable, so a field can be changed after the model was built.
+The [`url`](@ref) method runs the same checks again before every request.
+
+The ranges and the lists of allowed values come from Kalshi's OpenAPI document,
+version 3.40.0, read on 2026-12-11.
 
 ## Naming
 

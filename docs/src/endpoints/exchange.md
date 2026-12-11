@@ -23,11 +23,15 @@ All the models on this page are subtypes of [`AbstractKalshiExchangeEndpointMode
 
 ```@docs
 MyKalshiGetExchangeStatusEndpointModel
+build(::Type{MyKalshiGetExchangeStatusEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetExchangeStatusEndpointModel)
 MyKalshiGetExchangeScheduleEndpointModel
+build(::Type{MyKalshiGetExchangeScheduleEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetExchangeScheduleEndpointModel)
 MyKalshiGetUserDataTimestampEndpointModel
+build(::Type{MyKalshiGetUserDataTimestampEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetUserDataTimestampEndpointModel)
 MyKalshiGetSeriesFeeChangesEndpointModel
+build(::Type{MyKalshiGetSeriesFeeChangesEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetSeriesFeeChangesEndpointModel)
 ```

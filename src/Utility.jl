@@ -585,7 +585,7 @@ client = load_client("conf/Configuration.toml"; section = "demo")
 using KalshiSDK
 
 client = load_client();
-status = api(client, MyKalshiGetExchangeStatusEndpointModel());
+status = api(client, build(MyKalshiGetExchangeStatusEndpointModel));
 ```
 """
 function load_client(path::AbstractString = joinpath("conf", "Configuration.toml");

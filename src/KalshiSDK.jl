@@ -13,7 +13,7 @@ module KalshiSDK
     # load my codes -
     include("Types.jl")      # the client, the errors, the hierarchy, and the endpoint models
     include("Utility.jl")    # load_client, the page merge, and the shared parsers
-    include("Factory.jl")    # the url(...) methods for the request URLs
+    include("Factory.jl")    # the build(...) methods for the models, and the url(...) methods
     include("Handler.jl")    # the functions that process the responses
     include("Network.jl")    # the api(...) method, the signing, and the HTTP calls
     include("Trading.jl")    # submit, amend, decrease, cancel, cancelall
@@ -27,8 +27,8 @@ module KalshiSDK
     # the client -
     export KalshiClient, load_client
 
-    # the verbs. url and api read; the rest trade -
-    export url, api
+    # the verbs. build makes a model, url and api read; the rest trade -
+    export build, url, api
     export submit, amend, decrease, cancel, cancelall
 
     # the hosts -

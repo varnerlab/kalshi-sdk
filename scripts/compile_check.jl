@@ -68,10 +68,23 @@ key_path = tempname() * ".pem";
 write(key_path, "not a key");
 client = KalshiClient(KALSHI_DEMO_BASE_URL, KALSHI_DEMO_STREAM_URL, "id", key_path, :ed25519);
 
+# a request body that passes the checks, for each endpoint that sends one -
+order_body = Dict{String,Any}("ticker" => "M1", "side" => "bid", "count" => "1.00",
+    "price" => "0.4200", "time_in_force" => "good_till_canceled",
+    "self_trade_prevention_type" => "taker_at_cross");
+bodies = Dict{Any,Dict{String,Any}}(
+    MyKalshiCreateOrderEndpointModel => order_body,
+    MyKalshiBatchCreateOrdersEndpointModel => Dict{String,Any}("orders" => [order_body]),
+    MyKalshiBatchCancelOrdersEndpointModel =>
+        Dict{String,Any}("orders" => [Dict{String,Any}("order_id" => "O1")]),
+    MyKalshiAmendOrderEndpointModel =>
+        Dict{String,Any}("ticker" => "M1", "side" => "bid", "count" => "1.00"),
+    MyKalshiDecreaseOrderEndpointModel => Dict{String,Any}("reduce_by" => "1.00"));
+
 failures = String[];
 for T ∈ endpoint_types
     try
-        options = Dict{Symbol,Any}();
+        data = Dict{Symbol,Any}();
         for field ∈ fieldnames(T)
             field_type = fieldtype(T, field);
             if (Nothing <: field_type)
@@ -79,19 +92,17 @@ for T ∈ endpoint_types
             end
 
             # a plausible value of the type the field takes -
-            value = Dict{String,Any}("k" => "v");
             if (field_type === String)
-                value = "TEST";
+                data[field] = "TEST";
+            elseif (field_type === Int64)
+                data[field] = 1;
+            else
+                data[field] = bodies[T];
             end
-            if (field_type === Int64)
-                value = 1;
-            end
-            if (field_type === Float64)
-                value = 0.5;
-            end
-            options[field] = value;
         end
-        request_url = url(client, T(; options...));
+
+        # build the model from its required keys, and build its URL -
+        request_url = url(client, build(T, (; data...)));
         if (occursin("{", request_url) == true)
             push!(failures, "$(T): unsubstituted path template");
         end
@@ -133,8 +144,8 @@ end
 # --- 6. the trading verbs, as far as they go without a network --------------
 print("[6] the order payload converts ... ");
 try
-    payload = KalshiSDK._order_payload(MyKalshiLimitOrderModel(ticker = "M1",
-        action = "buy", side = "yes", count = 1.0, price = 0.42));
+    payload = KalshiSDK._order_payload(build(MyKalshiLimitOrderModel, (ticker = "M1",
+        action = "buy", side = "yes", count = 1.0, price = 0.42)));
     @assert payload["side"] == "bid" "buying YES is a bid on the YES book"
     @assert payload["price"] == "0.4200" "the price is not a FixedPointDollars string"
     @assert payload["count"] == "1.00" "the count is not a FixedPointCount string"
@@ -143,8 +154,8 @@ try
     @assert haskey(payload, "yes_price") == false "yes_price is a V1 field and was sent"
 
     # buying NO at 0.58 is selling YES at 0.42: the same order on the wire -
-    no_payload = KalshiSDK._order_payload(MyKalshiLimitOrderModel(ticker = "M1",
-        action = "buy", side = "no", count = 1.0, price = 0.58));
+    no_payload = KalshiSDK._order_payload(build(MyKalshiLimitOrderModel, (ticker = "M1",
+        action = "buy", side = "no", count = 1.0, price = 0.58)));
     @assert no_payload["side"] == "ask" "buying NO is an ask on the YES book"
     @assert no_payload["price"] == "0.4200" "a NO price was not restated as a YES price"
     println("ok");

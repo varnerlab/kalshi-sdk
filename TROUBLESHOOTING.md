@@ -225,6 +225,14 @@ declaring the keyword `::Real` and converting in the constructor, was not taken:
 `count` is a `Float64` field and the loud failure is preferable to quietly
 accepting a type the field does not hold.
 
+**Since the build refactor (§5.13).** The order models have no keyword
+constructor any more, so an order built with `count = 1` no longer raises this
+`TypeError`. The decision is the same: the `build` method refuses a whole number
+for `count` or `price` with an `ArgumentError` that names the key and says to
+write `1.0`. The two `amend` methods still take `price` and `count` as typed
+keywords, so `amend(client, order; price = 0.42, count = 1)` still raises the
+`TypeError`.
+
 ---
 
 ## 4. Kalshi API behaviour that caused real bugs
@@ -870,6 +878,99 @@ one at a time and never ran the connection loop.
 **Not fixed.** A live `subscribe!` that the exchange rejects leaves the new ticker in `stream.market_tickers`, so a second `subscribe!` with the same ticker sends nothing until the next reconnect. The `_assert_count` check rejects a count above roughly 100 million contracts that has hundredths, because the check multiplies by 100 in `Float64`.
 
 **Not verified.** The `scripts/capture_fixtures.jl` script was edited and parses, and was not run. The code of the authentication error message on the websocket, `9`, is our reading of Kalshi's table and has not been seen on a live connection.
+
+### 5.13 The build refactor of 2026-12-11: every model is made with `build(...)`
+
+**What changed.** Every endpoint model and both order models had a keyword
+constructor that checked the required fields. Each model now has an empty
+constructor only, and is made with `build(model, data::NamedTuple)`, the pattern
+of the CHEME 5800 course code. A call such as
+`MyKalshiGetMarketEndpointModel(; ticker = "M1")` is now
+`build(MyKalshiGetMarketEndpointModel, (ticker = "M1",))`. This breaks every
+notebook and script outside the repository that makes a model the old way: the
+old call fails with a `MethodError`.
+
+**Where the code is.** The `src/Types.jl` file holds the types. The
+`src/Factory.jl` file holds, for each endpoint, one `_assert_endpoint` method,
+one `build` method, and one `url` method.
+
+- The `build` method refuses a key the model does not have, copies the data into the fields, and calls the `_assert_endpoint` method.
+- The `_assert_endpoint` method holds every check on the values. To change a range or a list of allowed values, change it in the `_assert_endpoint` method of that endpoint and in the Fields list of the docstring of the type.
+- The `url` method calls the `_assert_endpoint` method again, because the models are mutable and a field can be changed after the model was built. A model made with the empty constructor and never filled in is refused there too.
+- The two `_assert_order` methods do the same job for the order models. The `build` method calls them, and so does `_order_payload` before an order is sent.
+
+**Where the limits come from.** The ranges and the lists of allowed values were
+taken from Kalshi's OpenAPI document, `https://docs.kalshi.com/openapi.yaml`,
+version 3.40.0, read on 2026-12-11. All 43 endpoint models were compared with
+that document field by field. One field was missing: `sort_by` on
+`GET /portfolio/positions`, which is now a field of
+`MyKalshiGetPositionsEndpointModel`.
+
+**Why the checks are made here and not left to the exchange.** The demo exchange
+was sent bad values, read-only, before the checks were written:
+
+| value sent | what the demo exchange did |
+| --- | --- |
+| `limit = 5000`, `depth = 500`, `period_interval = 7` | `400`, with a message that names the field |
+| `status = "opne"`, `settlement_status = "x"`, `start_ts` later than `end_ts` | `400 bad request`, with no field named |
+| `mve_filter = "none"` | ignored the filter and returned rows |
+| `limit = 0` | returned 100 rows |
+| `min_close_ts` later than `max_close_ts`, `subaccount = -2` | returned no rows and no error |
+
+The last three rows of the table are the dangerous ones: the request succeeds,
+and the rows that come back are not the rows that were asked for.
+
+**Decisions a maintainer will meet.**
+
+- **A key the model does not have is refused.** A `NamedTuple` takes any key, so `(limt = 5,)` would otherwise build a model with no limit.
+- **A `NamedTuple` with one key needs a comma**: `(ticker = "M1",)`. Julia reads `(ticker = "M1")` as the text `"M1"`. The `build` method for data that is not a `NamedTuple` throws an `ArgumentError` that says this.
+- **A whole number is refused for a `Float64` field** (§3.4). A whole number is taken for an `Int64` field, and `true` is refused for every number.
+- **A ticker or an order id that goes into the path is checked and escaped.** Before the refactor, a ticker of `A/B?x=1` or `../portfolio/balance` changed the path of the URL, and a blank ticker built `/markets/`.
+- **A request body is checked for the keys the exchange requires.** The trading verbs build these bodies, so this check matters only for a body written by hand.
+
+**A recorder sent Ctrl-C in its first seconds can hang.** This was found while
+the refactor was tested, and it is not caused by the refactor. The test "Ctrl-C
+and kill close the recording cleanly" failed once in a full run of the suite.
+Run on its own 16 times, with the signal sent at the first heartbeat, the
+recorder process did not exit 3 times. Stack samples of the stuck processes
+(the macOS `sample` tool) show two causes, both inside Julia 1.12.7 on macOS:
+
+- The signal arrived while the process was compiling a method. Julia runs the `atexit` functions on the thread that the signal interrupted, the exit function of the recorder needed a method compiled, and the compile waited for the compile that the signal had interrupted.
+- The signal arrived while the process was looking up the stack trace of a failed connection. Julia prints a stack trace when a signal ends the process, and that second lookup waited for a lock that the interrupted lookup held.
+
+Both need the signal to land while Julia is compiling or reading debug
+information. A recorder does that in its first seconds, and after that only
+when it runs a piece of code for the first time, e.g. at the first reconnect or
+the first change of hour. The test now sends the signal after the second failed
+connection, when the process has settled: 30 of 30 trials exited. The package
+cannot fix the wait, because it is inside the
+Julia runtime. A recorder that does not exit after Ctrl-C has to be ended with
+`kill -9 <pid>`. Its last heartbeat then says `running = true`, so the watchdog
+reports the recorder as one that died, and the data file of the open hour is
+left uncompressed and complete up to the last flush.
+
+**Verified after the refactor.** The offline suite passes, 1160 assertions, run
+directly and through `Pkg.test()`. The `scripts/compile_check.jl` script passes
+all seven layers. On the demo exchange, `scripts/smoke.jl` passes 13 of 13. The
+documentation builds, and each `build` method is listed beside its model on the
+pages under Endpoints.
+
+**Not verified.** Rungs 1 to 8 of `scripts/stream_check.jl` pass on the demo
+exchange: the socket connects, authenticates, subscribes, and delivers an order
+book snapshot. Rung 9 failed three times, with watches of 30, 120, and 300
+seconds, because no delta arrived on the market that rung 6 chose
+(`KXSCOTTISHPREM1HTOTAL-26DEC12DUUMIR-1`, volume 31), so rungs 10 to 13 did not
+run. The stream code did not change in the refactor, and the same script passed
+13 of 13 earlier the same day (§5.12). The `scripts/capture_fixtures.jl` script
+was converted to `build(...)` and parses, and was not run.
+
+**Not done.** The package covers 43 of the 147 operations in the OpenAPI
+document: all of the exchange, market, event, and historical operations, 11 of
+the 12 order operations, and 4 of the 22 portfolio operations. The other groups
+have no model: order groups, communications (requests for quotes), FCM, API
+keys, live data, account, and several smaller groups. The order models cannot set `cancel_order_on_pause` or
+`exchange_index`, and `amend` cannot set `client_order_id`,
+`updated_client_order_id`, or `expiration_time`.
 
 ---
 

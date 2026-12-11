@@ -32,25 +32,36 @@ All the models on this page are subtypes of [`AbstractKalshiTradingEndpointModel
 
 ```@docs
 MyKalshiGetOrdersEndpointModel
+build(::Type{MyKalshiGetOrdersEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetOrdersEndpointModel)
 MyKalshiGetOrderEndpointModel
+build(::Type{MyKalshiGetOrderEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetOrderEndpointModel)
 MyKalshiGetOrderQueuePositionsEndpointModel
+build(::Type{MyKalshiGetOrderQueuePositionsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetOrderQueuePositionsEndpointModel)
 MyKalshiGetOrderQueuePositionEndpointModel
+build(::Type{MyKalshiGetOrderQueuePositionEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetOrderQueuePositionEndpointModel)
 MyKalshiCreateOrderEndpointModel
+build(::Type{MyKalshiCreateOrderEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiCreateOrderEndpointModel)
 MyKalshiBatchCreateOrdersEndpointModel
+build(::Type{MyKalshiBatchCreateOrdersEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiBatchCreateOrdersEndpointModel)
 MyKalshiCancelOrderEndpointModel
+build(::Type{MyKalshiCancelOrderEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiCancelOrderEndpointModel)
 MyKalshiBatchCancelOrdersEndpointModel
+build(::Type{MyKalshiBatchCancelOrdersEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiBatchCancelOrdersEndpointModel)
 MyKalshiCancelAllOrdersEndpointModel
+build(::Type{MyKalshiCancelAllOrdersEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiCancelAllOrdersEndpointModel)
 MyKalshiAmendOrderEndpointModel
+build(::Type{MyKalshiAmendOrderEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiAmendOrderEndpointModel)
 MyKalshiDecreaseOrderEndpointModel
+build(::Type{MyKalshiDecreaseOrderEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiDecreaseOrderEndpointModel)
 ```

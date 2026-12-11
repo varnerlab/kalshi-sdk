@@ -12,23 +12,25 @@ doing before the first `submit`:
 
 ## Placing an order
 
-An order model says what to trade; the verb sends it. Prices are in dollars, as
-everywhere in this package — a contract at 42 cents is `0.42`, and the
-constructor rejects a price outside the open interval from zero to one, which
+An order model says what to trade; the verb sends it. An order model is made
+with [`build`](@ref), like every model in this package. Prices are in dollars, as
+everywhere in this package — a contract at 42 cents is `0.42`, and the `build`
+method rejects a price outside the open interval from zero to one, which
 catches a price given in cents.
 
 ```julia
 client = load_client();
 
-order = submit(client, MyKalshiLimitOrderModel(ticker = "KXBTCD-26DEC31-T100000",
-    action = "buy", side = "yes", count = 1.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-T100000",
+    action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
 order.order_id
 order.status
 ```
 
 A count is a `Float64` because Kalshi supports fractional contracts down to
-`0.01`. Pass `1.0` rather than `1`.
+`0.01`. Pass `1.0` rather than `1`: the `build` method refuses a whole number
+for a count or a price, with a message that names the key.
 
 ## Everything is quoted from the YES side
 
@@ -75,7 +77,9 @@ fill, and do not read it as an estimate.
 
 ```@docs
 MyKalshiLimitOrderModel
+build(::Type{MyKalshiLimitOrderModel}, ::NamedTuple)
 MyKalshiMarketOrderModel
+build(::Type{MyKalshiMarketOrderModel}, ::NamedTuple)
 Order
 KALSHI_TIME_IN_FORCE
 KALSHI_SELF_TRADE_PREVENTION
@@ -119,11 +123,11 @@ case — it says so in its name, which is the point.
 client = load_client();   # pointed at the demo exchange
 
 # a limit order well below the market, so it rests rather than filling
-order = submit(client, MyKalshiLimitOrderModel(ticker = ticker,
-    action = "buy", side = "yes", count = 10.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
+    action = "buy", side = "yes", count = 10.0, price = 0.05)));
 
 # what is resting right now
-resting = api(client, MyKalshiGetOrdersEndpointModel(status = "resting"));
+resting = api(client, build(MyKalshiGetOrdersEndpointModel, (status = "resting",)));
 
 # halve it, keeping our place in the queue
 order = decrease(client, order; reduce_by = 5.0);

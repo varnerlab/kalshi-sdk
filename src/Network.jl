@@ -446,12 +446,12 @@ request, with the JSON body of the model, and is never paginated.
 client = load_client();
 
 # one call, every page
-tape = api(client, MyKalshiGetTradesEndpointModel(ticker = "KXBTCD-26DEC31-T100000",
-    limit = 1000));
+tape = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = "KXBTCD-26DEC31-T100000",
+    limit = 1000)));
 
 # the first two pages, and the cursor to resume from
 using DataFrames
-head = api(client, MyKalshiGetTradesEndpointModel(limit = 1000); max_pages = 2);
+head = api(client, build(MyKalshiGetTradesEndpointModel, (limit = 1000,)); max_pages = 2);
 next_cursor = metadata(head, "next_cursor", nothing);
 ```
 """

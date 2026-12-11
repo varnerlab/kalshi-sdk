@@ -354,7 +354,7 @@ has no rows, and `maximum` of an empty column throws, so check for rows first.
 
 ### Example
 ```julia
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = ticker));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = ticker,)));
 
 yes_prices = book[book.side .== "yes", :price];
 no_prices  = book[book.side .== "no", :price];

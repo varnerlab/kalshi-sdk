@@ -115,7 +115,7 @@ Rung 4: `url(...)` builds the request URL of an endpoint model.
 """
 function check_url()::String
 
-    request_url = url(client, MyKalshiGetExchangeStatusEndpointModel());
+    request_url = url(client, build(MyKalshiGetExchangeStatusEndpointModel));
     if (endswith(request_url, "/trade-api/v2/exchange/status") == false)
         throw(ErrorException("unexpected URL: $(request_url)"));
     end
@@ -132,7 +132,7 @@ that the exchange accepts the signature, which is rung 13.
 """
 function check_signature()::String
 
-    request_url = url(client, MyKalshiGetExchangeStatusEndpointModel());
+    request_url = url(client, build(MyKalshiGetExchangeStatusEndpointModel));
     headers = Dict(KalshiSDK._build_headers!(client, "GET", request_url));
 
     for key ∈ ["KALSHI-ACCESS-KEY", "KALSHI-ACCESS-SIGNATURE", "KALSHI-ACCESS-TIMESTAMP"]
@@ -171,7 +171,7 @@ signature whose timestamp is too far from its own time.
 """
 function check_clock()::String
 
-    request_url = url(client, MyKalshiGetExchangeStatusEndpointModel());
+    request_url = url(client, build(MyKalshiGetExchangeStatusEndpointModel));
     headers = KalshiSDK._build_headers!(client, "GET", request_url);
     response = HTTP.request("GET", request_url, headers; status_exception = false);
 
@@ -210,7 +210,7 @@ status is public data, so this rung passes with any key.
 """
 function check_exchange_status()::String
 
-    payload = api(client, MyKalshiGetExchangeStatusEndpointModel(); handler = parse_json_body);
+    payload = api(client, build(MyKalshiGetExchangeStatusEndpointModel); handler = parse_json_body);
 
     return "keys: " * join(sort(collect(keys(payload))), ", ");
 end
@@ -226,8 +226,8 @@ function check_markets()::String
 
     # mve_filter leaves out the multivariate markets. The exchange lists those
     # first, by the thousand, and their order books are empty -
-    table = api(client, MyKalshiGetMarketsEndpointModel(status = "open",
-        mve_filter = "exclude", limit = 1000); max_pages = 1);
+    table = api(client, build(MyKalshiGetMarketsEndpointModel, (status = "open",
+        mve_filter = "exclude", limit = 1000)); max_pages = 1);
 
     if (nrow(table) == 0)
         return "no open markets on this host right now";
@@ -278,8 +278,8 @@ function check_orderbook()::String
         return "skipped: rung 9 found no open market";
     end
 
-    book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = open_ticker,
-        depth = 10));
+    book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = open_ticker,
+        depth = 10)));
 
     if (nrow(book) == 0 && open_ticker_has_bid == true)
         throw(ErrorException("$(open_ticker) quotes a bid, and its order book came back " *
@@ -323,7 +323,7 @@ function check_pagination()::String
         return "skipped: rung 9 found no open market";
     end
 
-    one_page = api(client, MyKalshiGetTradesEndpointModel(ticker = open_ticker, limit = 1);
+    one_page = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = open_ticker, limit = 1));
         max_pages = 1);
     next_cursor = metadata(one_page, "next_cursor", nothing);
 
@@ -331,7 +331,7 @@ function check_pagination()::String
         return "only one page of trades on this market";
     end
 
-    two_pages = api(client, MyKalshiGetTradesEndpointModel(ticker = open_ticker, limit = 1);
+    two_pages = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = open_ticker, limit = 1));
         max_pages = 2);
 
     if (nrow(two_pages) <= nrow(one_page))
@@ -355,7 +355,7 @@ function check_raw_fields()::String
         return "skipped: rung 9 found no open market";
     end
 
-    payload = api(client, MyKalshiGetMarketEndpointModel(ticker = open_ticker);
+    payload = api(client, build(MyKalshiGetMarketEndpointModel, (ticker = open_ticker,));
         handler = parse_json_body);
     market = get(payload, "market", payload);
 
@@ -386,7 +386,7 @@ The balance itself is not printed.
 function check_key_accepted()::String
 
     try
-        api(client, MyKalshiGetBalanceEndpointModel());
+        api(client, build(MyKalshiGetBalanceEndpointModel));
     catch exception
 
         if (isa(exception, KalshiError) == true && exception.status == 401)

@@ -26,17 +26,24 @@ All the models on this page are subtypes of [`AbstractKalshiEventEndpointModel`]
 
 ```@docs
 MyKalshiGetEventsEndpointModel
+build(::Type{MyKalshiGetEventsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetEventsEndpointModel)
 MyKalshiGetEventEndpointModel
+build(::Type{MyKalshiGetEventEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetEventEndpointModel)
 MyKalshiGetEventMetadataEndpointModel
+build(::Type{MyKalshiGetEventMetadataEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetEventMetadataEndpointModel)
 MyKalshiGetEventFeeChangesEndpointModel
+build(::Type{MyKalshiGetEventFeeChangesEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetEventFeeChangesEndpointModel)
 MyKalshiGetMultivariateEventsEndpointModel
+build(::Type{MyKalshiGetMultivariateEventsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMultivariateEventsEndpointModel)
 MyKalshiGetMarketCandlesticksByEventEndpointModel
+build(::Type{MyKalshiGetMarketCandlesticksByEventEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketCandlesticksByEventEndpointModel)
 MyKalshiGetEventForecastPercentilesHistoryEndpointModel
+build(::Type{MyKalshiGetEventForecastPercentilesHistoryEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetEventForecastPercentilesHistoryEndpointModel)
 ```

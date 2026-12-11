@@ -25,11 +25,15 @@ All the models on this page are subtypes of [`AbstractKalshiPortfolioEndpointMod
 
 ```@docs
 MyKalshiGetBalanceEndpointModel
+build(::Type{MyKalshiGetBalanceEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetBalanceEndpointModel)
 MyKalshiGetPositionsEndpointModel
+build(::Type{MyKalshiGetPositionsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetPositionsEndpointModel)
 MyKalshiGetFillsEndpointModel
+build(::Type{MyKalshiGetFillsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetFillsEndpointModel)
 MyKalshiGetSettlementsEndpointModel
+build(::Type{MyKalshiGetSettlementsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetSettlementsEndpointModel)
 ```

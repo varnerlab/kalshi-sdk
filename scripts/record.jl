@@ -111,8 +111,8 @@ else
     # quote while their book is empty. /markets sorts newest first and the
     # newest thousands are all parlays, so without this the pick never reaches
     # a real market -
-    markets = api(client, MyKalshiGetMarketsEndpointModel(status = "open",
-        mve_filter = "exclude", limit = 1000); max_pages = 4);
+    markets = api(client, build(MyKalshiGetMarketsEndpointModel, (status = "open",
+        mve_filter = "exclude", limit = 1000)); max_pages = 4);
 
     candidates = dropmissing(markets, [:yes_bid, :yes_ask, :volume, :close_time]);
     candidates = candidates[(candidates.yes_bid .> 0.0) .& (candidates.yes_ask .> 0.0), :];

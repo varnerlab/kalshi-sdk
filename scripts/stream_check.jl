@@ -303,8 +303,8 @@ function check_liquid_market()::String
         return "$(ticker) (given on the command line)";
     end
 
-    markets = api(client, MyKalshiGetMarketsEndpointModel(status = "open",
-        mve_filter = "exclude", limit = 1000); max_pages = 4);
+    markets = api(client, build(MyKalshiGetMarketsEndpointModel, (status = "open",
+        mve_filter = "exclude", limit = 1000)); max_pages = 4);
 
     if (nrow(markets) == 0)
         throw(ErrorException("no open markets came back"));

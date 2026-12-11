@@ -50,7 +50,7 @@ ladders into one long table with `side`, `price`, and `count`, so the top of
 book is:
 
 ```julia
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = ticker));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = ticker,)));
 
 yes_prices = book[book.side .== "yes", :price];
 no_prices  = book[book.side .== "no", :price];

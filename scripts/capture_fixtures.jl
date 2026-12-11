@@ -214,8 +214,8 @@ historical_ticker = nothing;
 historical_close_ts = nothing;
 
 try
-    payload = _payload(client, MyKalshiGetEventsEndpointModel(status = "open",
-        limit = 5, with_nested_markets = true));
+    payload = _payload(client, build(MyKalshiGetEventsEndpointModel, (status = "open",
+        limit = 5, with_nested_markets = true)));
 
     for event ∈ get(payload, "events", [])
 
@@ -261,7 +261,7 @@ catch exception
 end
 
 try
-    payload = _payload(client, MyKalshiGetHistoricalMarketsEndpointModel(limit = 5));
+    payload = _payload(client, build(MyKalshiGetHistoricalMarketsEndpointModel, (limit = 5,)));
 
     for market ∈ get(payload, "markets", [])
 
@@ -297,16 +297,16 @@ historical_start_ts = historical_end_ts - 86_400;
 println("capturing ...");
 
 # ---- exchange ----
-_capture("GetExchangeStatus", MyKalshiGetExchangeStatusEndpointModel(), client);
-_capture("GetExchangeSchedule", MyKalshiGetExchangeScheduleEndpointModel(), client);
-_capture("GetUserDataTimestamp", MyKalshiGetUserDataTimestampEndpointModel(), client);
+_capture("GetExchangeStatus", build(MyKalshiGetExchangeStatusEndpointModel), client);
+_capture("GetExchangeSchedule", build(MyKalshiGetExchangeScheduleEndpointModel), client);
+_capture("GetUserDataTimestamp", build(MyKalshiGetUserDataTimestampEndpointModel), client);
 _capture("GetSeriesFeeChanges",
-    MyKalshiGetSeriesFeeChangesEndpointModel(show_historical = true), client);
+    build(MyKalshiGetSeriesFeeChangesEndpointModel, (show_historical = true,)), client);
 
 # ---- market ----
-_capture("GetMarkets", MyKalshiGetMarketsEndpointModel(status = "open", limit = 10), client);
-_capture("GetTrades", MyKalshiGetTradesEndpointModel(limit = 25), client);
-_capture("GetSeriesList", MyKalshiGetSeriesListEndpointModel(include_volume = true), client);
+_capture("GetMarkets", build(MyKalshiGetMarketsEndpointModel, (status = "open", limit = 10)), client);
+_capture("GetTrades", build(MyKalshiGetTradesEndpointModel, (limit = 25,)), client);
+_capture("GetSeriesList", build(MyKalshiGetSeriesListEndpointModel, (include_volume = true,)), client);
 
 if (isnothing(market_ticker) == true)
     _skip("GetMarket", "no open market found");
@@ -314,50 +314,50 @@ if (isnothing(market_ticker) == true)
     _skip("GetMarketOrderbooks", "no open market found");
     _skip("BatchGetMarketCandlesticks", "no open market found");
 else
-    _capture("GetMarket", MyKalshiGetMarketEndpointModel(ticker = market_ticker), client);
+    _capture("GetMarket", build(MyKalshiGetMarketEndpointModel, (ticker = market_ticker,)), client);
     _capture("GetMarketOrderbook",
-        MyKalshiGetMarketOrderbookEndpointModel(ticker = market_ticker, depth = 10), client);
+        build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = market_ticker, depth = 10)), client);
     _capture("GetMarketOrderbooks",
-        MyKalshiGetMarketOrderbooksEndpointModel(
-            tickers = "$(market_ticker),$(second_market_ticker)"), client);
+        build(MyKalshiGetMarketOrderbooksEndpointModel, (
+            tickers = "$(market_ticker),$(second_market_ticker)",)), client);
     _capture("BatchGetMarketCandlesticks",
-        MyKalshiBatchGetMarketCandlesticksEndpointModel(
+        build(MyKalshiBatchGetMarketCandlesticksEndpointModel, (
             market_tickers = "$(market_ticker),$(second_market_ticker)",
-            start_ts = day_ago_ts, end_ts = now_ts, period_interval = 60), client);
+            start_ts = day_ago_ts, end_ts = now_ts, period_interval = 60)), client);
 end
 
 if (isnothing(series_ticker) == true || isnothing(market_ticker) == true)
     _skip("GetMarketCandlesticks", "no series and market pair found");
 else
     _capture("GetMarketCandlesticks",
-        MyKalshiGetMarketCandlesticksEndpointModel(series_ticker = series_ticker,
+        build(MyKalshiGetMarketCandlesticksEndpointModel, (series_ticker = series_ticker,
             ticker = market_ticker, start_ts = day_ago_ts, end_ts = now_ts,
-            period_interval = 60), client);
+            period_interval = 60)), client);
 end
 
 if (isnothing(series_ticker) == true)
     _skip("GetSeries", "no series found");
 else
     _capture("GetSeries",
-        MyKalshiGetSeriesEndpointModel(series_ticker = series_ticker,
-            include_volume = true), client);
+        build(MyKalshiGetSeriesEndpointModel, (series_ticker = series_ticker,
+            include_volume = true)), client);
 end
 
 # ---- events ----
-_capture("GetEvents", MyKalshiGetEventsEndpointModel(status = "open", limit = 10), client);
+_capture("GetEvents", build(MyKalshiGetEventsEndpointModel, (status = "open", limit = 10)), client);
 _capture("GetMultivariateEvents",
-    MyKalshiGetMultivariateEventsEndpointModel(limit = 10), client);
-_capture("GetEventFeeChanges", MyKalshiGetEventFeeChangesEndpointModel(limit = 10), client);
+    build(MyKalshiGetMultivariateEventsEndpointModel, (limit = 10,)), client);
+_capture("GetEventFeeChanges", build(MyKalshiGetEventFeeChangesEndpointModel, (limit = 10,)), client);
 
 if (isnothing(event_ticker) == true)
     _skip("GetEvent", "no open event found");
     _skip("GetEventMetadata", "no open event found");
 else
     _capture("GetEvent",
-        MyKalshiGetEventEndpointModel(event_ticker = event_ticker,
-            with_nested_markets = true), client);
+        build(MyKalshiGetEventEndpointModel, (event_ticker = event_ticker,
+            with_nested_markets = true)), client);
     _capture("GetEventMetadata",
-        MyKalshiGetEventMetadataEndpointModel(event_ticker = event_ticker), client);
+        build(MyKalshiGetEventMetadataEndpointModel, (event_ticker = event_ticker,)), client);
 end
 
 if (isnothing(series_ticker) == true || isnothing(event_ticker) == true)
@@ -365,49 +365,49 @@ if (isnothing(series_ticker) == true || isnothing(event_ticker) == true)
     _skip("GetEventForecastPercentilesHistory", "no series and event pair found");
 else
     _capture("GetMarketCandlesticksByEvent",
-        MyKalshiGetMarketCandlesticksByEventEndpointModel(series_ticker = series_ticker,
+        build(MyKalshiGetMarketCandlesticksByEventEndpointModel, (series_ticker = series_ticker,
             ticker = event_ticker, start_ts = day_ago_ts, end_ts = now_ts,
-            period_interval = 60), client);
+            period_interval = 60)), client);
     _capture("GetEventForecastPercentilesHistory",
-        MyKalshiGetEventForecastPercentilesHistoryEndpointModel(
+        build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel, (
             series_ticker = series_ticker, ticker = event_ticker,
             percentiles = "10,50,90", start_ts = day_ago_ts, end_ts = now_ts,
-            period_interval = 60), client);
+            period_interval = 60)), client);
 end
 
 # ---- historical ----
-_capture("GetHistoricalCutoff", MyKalshiGetHistoricalCutoffEndpointModel(), client);
-_capture("GetHistoricalMarkets", MyKalshiGetHistoricalMarketsEndpointModel(limit = 10), client);
-_capture("GetTradesHistorical", MyKalshiGetTradesHistoricalEndpointModel(limit = 25), client);
+_capture("GetHistoricalCutoff", build(MyKalshiGetHistoricalCutoffEndpointModel), client);
+_capture("GetHistoricalMarkets", build(MyKalshiGetHistoricalMarketsEndpointModel, (limit = 10,)), client);
+_capture("GetTradesHistorical", build(MyKalshiGetTradesHistoricalEndpointModel, (limit = 25,)), client);
 
 if (isnothing(historical_ticker) == true)
     _skip("GetHistoricalMarket", "no settled market found");
     _skip("GetMarketCandlesticksHistorical", "no settled market found");
 else
     _capture("GetHistoricalMarket",
-        MyKalshiGetHistoricalMarketEndpointModel(ticker = historical_ticker), client);
+        build(MyKalshiGetHistoricalMarketEndpointModel, (ticker = historical_ticker,)), client);
     _capture("GetMarketCandlesticksHistorical",
-        MyKalshiGetMarketCandlesticksHistoricalEndpointModel(ticker = historical_ticker,
+        build(MyKalshiGetMarketCandlesticksHistoricalEndpointModel, (ticker = historical_ticker,
             start_ts = historical_start_ts, end_ts = historical_end_ts,
-            period_interval = 60), client);
+            period_interval = 60)), client);
 end
 
-_capture("GetHistoricalOrders", MyKalshiGetHistoricalOrdersEndpointModel(limit = 10), client);
-_capture("GetFillsHistorical", MyKalshiGetFillsHistoricalEndpointModel(limit = 10), client);
+_capture("GetHistoricalOrders", build(MyKalshiGetHistoricalOrdersEndpointModel, (limit = 10,)), client);
+_capture("GetFillsHistorical", build(MyKalshiGetFillsHistoricalEndpointModel, (limit = 10,)), client);
 _capture("GetHistoricalPositions",
-    MyKalshiGetHistoricalPositionsEndpointModel(limit = 10), client);
+    build(MyKalshiGetHistoricalPositionsEndpointModel, (limit = 10,)), client);
 
 # ---- portfolio ----
 # On an account that has never traded these come back empty, which is still a
 # useful fixture: it pins the response shape -
-_capture("GetBalance", MyKalshiGetBalanceEndpointModel(), client);
-_capture("GetPositions", MyKalshiGetPositionsEndpointModel(limit = 10), client);
-_capture("GetFills", MyKalshiGetFillsEndpointModel(limit = 10), client);
-_capture("GetSettlements", MyKalshiGetSettlementsEndpointModel(limit = 10), client);
+_capture("GetBalance", build(MyKalshiGetBalanceEndpointModel), client);
+_capture("GetPositions", build(MyKalshiGetPositionsEndpointModel, (limit = 10,)), client);
+_capture("GetFills", build(MyKalshiGetFillsEndpointModel, (limit = 10,)), client);
+_capture("GetSettlements", build(MyKalshiGetSettlementsEndpointModel, (limit = 10,)), client);
 
 # ---- orders (read only; nothing here places or cancels anything) ----
-_capture("GetOrders", MyKalshiGetOrdersEndpointModel(limit = 10), client);
-_capture("GetOrderQueuePositions", MyKalshiGetOrderQueuePositionsEndpointModel(), client);
+_capture("GetOrders", build(MyKalshiGetOrdersEndpointModel, (limit = 10,)), client);
+_capture("GetOrderQueuePositions", build(MyKalshiGetOrderQueuePositionsEndpointModel), client);
 
 # --- the manifest ------------------------------------------------------------
 # What was captured, from where, and when. A fixture that stops matching the API
