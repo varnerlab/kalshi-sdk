@@ -4,9 +4,10 @@
 # submit, amend, decrease, cancel, and cancelall. Each builds the write model
 # its endpoint needs, sends it through api, and returns an Order.
 #
-# These are the only functions in the package that can spend money. Everything
-# else reads. A read-only API key cannot drive any of them, which is the
-# cheapest way to make an accidental order impossible.
+# These verbs place orders, and an order spends money. A read-only API key
+# cannot drive any of them, which is the cheapest way to make an accidental
+# order impossible. The other calls that write are api(...) calls with one of
+# the models that src/Network.jl lists under _http_method.
 #
 # Prices are in dollars everywhere in this package. The order endpoint takes a
 # price as a decimal string of dollars, and a count the same way, so the
@@ -195,8 +196,8 @@ the endpoint accepts no order without one — and it travels as the caller's
 slippage cap. A `time_in_force` of `immediate_or_cancel` or `fill_or_kill` is
 what makes it a market order rather than a resting one.
 
-`post_only` and `expiration_time` are not sent: both describe an order that
-rests on the book, and this one cannot.
+The `post_only` and `expiration_time` keys are not sent: both describe an order
+that rests on the book, and a market order cannot rest.
 """
 function _order_payload(order::MyKalshiMarketOrderModel)::Dict{String,Any}
 
@@ -279,7 +280,7 @@ Build an [`Order`](@ref) from the order record of a response.
 
 The response reports an order twice over: `outcome_side` is the contract the
 order is positioned for, and `book_side` is where the order sits on the YES
-book. `"yes"` goes with `"bid"` and `"no"` goes with `"ask"`, so either field
+book. The value `"yes"` goes with `"bid"` and `"no"` goes with `"ask"`, so either field
 gives the other, and a record that carries only one of the two has the other
 derived. A legacy record carries neither, and
 [`_legacy_outcome_side`](@ref) reads the deprecated `side` and `action`.
@@ -408,7 +409,7 @@ _order_id_of(order::AbstractString) = String(order);
         count::Float64) -> Dict{String,Any}
 
 The body of an `AmendOrderV2Request`: the ticker, the side of the YES book, the
-YES price, and the count. `action`, `side`, and `price` describe the order the
+YES price, and the count. The `action`, `side`, and `price` arguments describe the order the
 way a caller says it, as a buy or a sell of the YES or the NO contract at the
 price of that contract, and [`_book_side_and_price`](@ref) translates them.
 
@@ -495,6 +496,7 @@ sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
 - `client::KalshiClient`: the client that holds the credentials and the host.
 - `order::AbstractKalshiOrderModel`: the order. See [`MyKalshiLimitOrderModel`](@ref) and [`MyKalshiMarketOrderModel`](@ref).
 - `subaccount::Union{Nothing,Int64}`: the subaccount to trade in, when your account has more than one.
+- `exit_trigger::Union{Nothing,AbstractDict}`: a take-profit and stop-loss bracket to attach to the order, as a dictionary with the key `"take_profit_price"`, the key `"stop_loss_price"`, or both. Each price is a YES price in dollars written as text, e.g. `"0.8000"`. An order with a bracket goes to the `POST /portfolio/events/orders/with_exit_trigger` endpoint. Leave the keyword out for an order with no bracket.
 
 ### Returns
 - `Order`: the order as the exchange accepted it, with its `order_id` and its `status`.
@@ -512,14 +514,29 @@ order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-
     action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
 cancel(client, order);
+
+# the same order with a bracket: sell when the YES price reaches 0.80 or 0.02
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-T100000",
+    action = "buy", side = "yes", count = 1.0, price = 0.05));
+    exit_trigger = Dict("take_profit_price" => "0.8000", "stop_loss_price" => "0.0200"));
 ```
 """
 function submit(client::KalshiClient, order::AbstractKalshiOrderModel;
-    subaccount::Union{Nothing,Int64} = nothing)::Order
+    subaccount::Union{Nothing,Int64} = nothing,
+    exit_trigger::Union{Nothing,AbstractDict} = nothing)::Order
 
     payload = _order_payload(order);
     if (isnothing(subaccount) == false)
         payload["subaccount"] = subaccount;
+    end
+
+    # an order with a take-profit and stop-loss bracket goes to its own endpoint,
+    # with the bracket in the body beside the order -
+    if (isnothing(exit_trigger) == false)
+        payload["exit_trigger"] = exit_trigger;
+        bracket_model = build(MyKalshiCreateOrderWithExitTriggerEndpointModel, (payload = payload,));
+
+        return api(client, bracket_model; handler = _order_handler);
     end
 
     model = build(MyKalshiCreateOrderEndpointModel, (payload = payload,));

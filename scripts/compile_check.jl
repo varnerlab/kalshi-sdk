@@ -55,12 +55,12 @@ for name ∈ names(KalshiSDK)
         push!(endpoint_types, value);
     end
 end
-if (length(endpoint_types) != 43)
+if (length(endpoint_types) != 147)
     println("FAILED");
-    println("    expected 43 endpoint models, found $(length(endpoint_types))");
+    println("    expected 147 endpoint models, found $(length(endpoint_types))");
     exit(1);
 end
-println("ok (43 endpoint models under 9 abstract types)");
+println("ok (147 endpoint models)");
 
 # --- 4. can every model be built, and every URL built from it? --------------
 print("[4] every model builds a URL ... ");
@@ -68,46 +68,30 @@ key_path = tempname() * ".pem";
 write(key_path, "not a key");
 client = KalshiClient(KALSHI_DEMO_BASE_URL, KALSHI_DEMO_STREAM_URL, "id", key_path, :ed25519);
 
-# a request body that passes the checks, for each endpoint that sends one -
-order_body = Dict{String,Any}("ticker" => "M1", "side" => "bid", "count" => "1.00",
-    "price" => "0.4200", "time_in_force" => "good_till_canceled",
-    "self_trade_prevention_type" => "taker_at_cross");
-bodies = Dict{Any,Dict{String,Any}}(
-    MyKalshiCreateOrderEndpointModel => order_body,
-    MyKalshiBatchCreateOrdersEndpointModel => Dict{String,Any}("orders" => [order_body]),
-    MyKalshiBatchCancelOrdersEndpointModel =>
-        Dict{String,Any}("orders" => [Dict{String,Any}("order_id" => "O1")]),
-    MyKalshiAmendOrderEndpointModel =>
-        Dict{String,Any}("ticker" => "M1", "side" => "bid", "count" => "1.00"),
-    MyKalshiDecreaseOrderEndpointModel => Dict{String,Any}("reduce_by" => "1.00"));
+# the table of operations: the method and the path of each operation, its
+# model, and a value for each required key of the model. The test suite uses
+# the same table -
+include(joinpath(@__DIR__, "..", "test", "operations.jl"));
 
 failures = String[];
-for T ∈ endpoint_types
+built = Set{Any}();
+for (method, path, T, data) ∈ KALSHI_OPERATIONS
     try
-        data = Dict{Symbol,Any}();
-        for field ∈ fieldnames(T)
-            field_type = fieldtype(T, field);
-            if (Nothing <: field_type)
-                continue;
-            end
-
-            # a plausible value of the type the field takes -
-            if (field_type === String)
-                data[field] = "TEST";
-            elseif (field_type === Int64)
-                data[field] = 1;
-            else
-                data[field] = bodies[T];
-            end
-        end
-
         # build the model from its required keys, and build its URL -
-        request_url = url(client, build(T, (; data...)));
+        request_url = url(client, build(T, data));
         if (occursin("{", request_url) == true)
             push!(failures, "$(T): unsubstituted path template");
         end
+        push!(built, T);
     catch exception
         push!(failures, "$(T): " * first(sprint(showerror, exception), 90));
+    end
+end
+
+# every exported model has a row in the table -
+for T ∈ endpoint_types
+    if ((T in built) == false)
+        push!(failures, "$(T): no row in test/operations.jl, or the row did not build");
     end
 end
 rm(key_path; force = true);

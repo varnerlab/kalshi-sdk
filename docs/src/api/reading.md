@@ -17,7 +17,7 @@ Keeping `url` separate from `api` is deliberate. A request that fails is almost
 always either the wrong URL or a rejected signature, and being able to look at
 the URL on its own tells you which of the two you are dealing with.
 
-`url` has one method per endpoint model; each is documented on that endpoint's
+The `url` function has one method per endpoint model; each is documented on that endpoint's
 page under **Endpoints**.
 
 ```@docs
@@ -36,7 +36,7 @@ tape = api(client, build(MyKalshiGetTradesEndpointModel, (ticker = ticker, limit
 
 The **Pages** column on each endpoint page says which endpoints this applies to.
 
-`max_pages` caps a download that would otherwise be long, and the table it
+The `max_pages` keyword caps a download that would otherwise be long, and the table it
 returns carries the cursor to resume from in its metadata:
 
 ```julia

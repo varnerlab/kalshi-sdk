@@ -964,13 +964,96 @@ run. The stream code did not change in the refactor, and the same script passed
 13 of 13 earlier the same day (§5.12). The `scripts/capture_fixtures.jl` script
 was converted to `build(...)` and parses, and was not run.
 
-**Not done.** The package covers 43 of the 147 operations in the OpenAPI
-document: all of the exchange, market, event, and historical operations, 11 of
-the 12 order operations, and 4 of the 22 portfolio operations. The other groups
-have no model: order groups, communications (requests for quotes), FCM, API
-keys, live data, account, and several smaller groups. The order models cannot set `cancel_order_on_pause` or
-`exchange_index`, and `amend` cannot set `client_order_id`,
-`updated_client_order_id`, or `expiration_time`.
+**Not done.** At the time of this refactor the package covered 43 of the 147
+operations in the OpenAPI document. §5.14 added the other 104. The order models
+cannot set `cancel_order_on_pause` or `exchange_index`, and `amend` cannot set
+`client_order_id`, `updated_client_order_id`, or `expiration_time`.
+
+### 5.14 Full coverage of 2026-12-11: a model for each of the 147 operations
+
+**What changed.** The package had a model for 43 of the 147 operations in
+Kalshi's OpenAPI document, `https://docs.kalshi.com/openapi.yaml`, version
+3.40.0. The package now has a model for each of the 147 operations. The 104 new
+models cover order groups, take-profit and stop-loss brackets, subaccounts and
+transfers, requests for quotes (RFQs), RFQ batches, block trades, API keys and
+the API usage tier, milestones and live data, structured targets, multivariate
+event collections, the weather, concert, and flight markets, incentive
+programs, and the endpoints of a futures commission merchant (FCM).
+
+**Where the code is.** Each new endpoint has the same four pieces as the first
+43: a type in `src/Types.jl`, and an `_assert_endpoint` method, a `build`
+method, and a `url` method in `src/Factory.jl`. Five things are new:
+
+- Five abstract types: `AbstractKalshiLiveDataEndpointModel`, which is under `AbstractKalshiMarketDataEndpointModel`, and `AbstractKalshiCommunicationsEndpointModel`, `AbstractKalshiMarketCreationEndpointModel`, `AbstractKalshiAccountEndpointModel`, and `AbstractKalshiFCMEndpointModel`, which are under `AbstractKalshiEndpointModel`.
+- A new model that sends a JSON body holds each key of the body as a typed field, so the `build` method checks each key. The `_request_body` method of the model, beside its `url` method in `src/Factory.jl`, builds the body from the fields. The order endpoints still hold the whole body in a `payload` field, and so does `MyKalshiCreateOrderWithExitTriggerEndpointModel`, which `submit(client, order; exit_trigger = ...)` builds.
+- The `_http_method` methods in `src/Network.jl` list the 52 models that write, and the `_is_paginated` methods list the 30 models that return pages.
+- The `test/operations.jl` file holds one row for each operation: the HTTP method, the path, the model, and a value for each required key. The test suite checks the method and the URL of every model against its row, and `scripts/compile_check.jl` builds every row.
+- The documentation has seven new pages under Endpoints, and new rows on the Exchange, Events and series, Portfolio, and Order endpoints pages.
+
+**Which endpoints write.** Until this change, the seven order endpoints were the
+only endpoints that wrote. Now 52 endpoints write: they place and cancel orders,
+accept quotes and block trades, move money between subaccounts and exchange
+instances, create and delete API keys, and create markets. Every model under
+`AbstractKalshiMarketDataEndpointModel` still reads, and the test "the write
+endpoints are the 52 that the document lists, and none is market data" holds
+that rule.
+
+**What the exchange does that the code had to handle.**
+
+- A list in the query string is a repeated key, `ids=a&ids=b`. The `_query_string` function repeats the key for a field that holds a list.
+- Two models from before this change sent a list as one comma separated text, and the exchange read the text as one value. On the demo exchange, `GET /markets/orderbooks?tickers=A,B` returned one order book, and `tickers=A&tickers=B` returned two. The `forecast_percentile_history` endpoint answered `percentiles=2500,5000,7500` with a `400`, "Invalid format for parameter percentiles". The `tickers` field of `MyKalshiGetMarketOrderbooksEndpointModel` is now a `Vector{String}`, and the `percentiles` field of `MyKalshiGetEventForecastPercentilesHistoryEndpointModel` is now a `Vector{Int64}` of values from `0` to `9999`. Code that passed text to either field now gets an `ArgumentError`. The other comma separated fields, such as `tickers` on `GET /markets`, are text in Kalshi's document and are unchanged.
+- The `GET /incentive_programs` endpoint returns its cursor under `next_cursor`, and every other paginated endpoint returns it under `cursor`. The `_next_cursor` function reads `cursor` first, and then `next_cursor`.
+- Several write endpoints answer `204` with no body. The `process_generic_response_dataframe` handler returns an empty `DataFrame` for an empty body.
+- The `GET /communications/quotes` endpoint answers `403` unless the request sets `user_filter = "self"` or `rfq_user_filter = "self"`.
+- The six read endpoints under `/fcm`, and `GET /portfolio/summary/total_resting_order_value`, answer `403`, `permission_denied`, for an account that is not an FCM member.
+
+**How the 104 models were written.** A script read the OpenAPI document and a
+hand-written table of descriptions, and wrote the types, the methods, the
+documentation pages, and `test/operations.jl`. The script is not in the
+repository: the files in `src/` are the source, and they are edited by hand
+from here on. To add an operation that Kalshi adds later: add the type to
+`src/Types.jl`; add the `_assert_endpoint`, `build`, and `url` methods to
+`src/Factory.jl`, and a `_request_body` method when the operation sends a body;
+add an `_http_method` line to `src/Network.jl` when the operation writes, and an
+`_is_paginated` line when the operation returns a cursor; export the type from
+`src/KalshiSDK.jl`; add a row and the three `@docs` entries to the page under
+`docs/src/endpoints/`; and add a row to `test/operations.jl`. The test "the
+table of operations holds every model once" fails until the row is there.
+
+**Verified.** The offline suite passes, 2762 assertions, run directly and
+through `Pkg.test()`. The `scripts/compile_check.jl` script passes all seven
+layers and builds all 147 models. The fields of the 147 models were compared
+with the OpenAPI document: 457 parameters and body keys, each with its type and
+whether it is required, and no difference. The example in the docstring of every
+`build` method and every `url` method runs. The documentation builds.
+
+On the demo exchange, read-only: 44 of the 59 new read endpoints answered `200`.
+Of the other 15, seven answered `403` because the account is not an FCM member,
+seven answered `404` because the demo account has nothing for the endpoint to
+return (no order group, no transfer, no bracket on a position, no quote for
+either of the two endpoints that return one quote, no best quote on the RFQ
+batch that was tried, and no live data for the event that was tried), and `GET /flight_disruption_markets/flights` answered `503`. The
+`api` function followed `next_cursor` through three pages of incentive programs
+and returned 30 distinct programs. `MyKalshiGetMarketOrderbooksEndpointModel`
+returned three order books for three tickers.
+
+**Not verified.** None of the 45 new write endpoints was sent to an exchange,
+because each of them moves money, commits to a trade, creates or deletes a key,
+or creates a market. Their HTTP method, path, and body were checked against the
+OpenAPI document, and five of them were sent to a server on this machine in the
+test suite, one of them through the `exit_trigger` keyword of `submit`. The
+demo exchange answered the repeated `percentiles` key with a different `400`,
+`bad_request`, on each of 40 events, and no request for forecast percentiles
+answered `200`. The repeated key follows the OpenAPI document and is not
+confirmed by a response.
+
+**Not done.** Three of the new endpoints have a handler of their own
+(`GET /fcm/orders`, `GET /fcm/fills`, and `GET /fcm/positions` reuse the
+handlers for orders, fills, and positions). The other 101 use
+`process_generic_response_dataframe`. `MyKalshiGetConcertsEndpointModel` reads
+one page for each call, because the endpoint pages by page number and has no
+cursor. The documentation build warns that the Portfolio, Order endpoints, and
+Requests for quotes pages are over 100 KiB.
 
 ---
 
@@ -1034,6 +1117,10 @@ keys, live data, account, and several smaller groups. The order models cannot se
   updating layer 6 for V2. The instruction to *keep* a guard that does not
   exist is the reason nobody has written one. Fix the note or write the guard,
   and prefer writing the guard.
+- **[open] The 45 write endpoints added in §5.14 have never been sent to an
+  exchange.** They are checked against Kalshi's OpenAPI document and against a
+  local server only. The check that settles each one is a request on the demo
+  exchange, which has not been made because each request changes the account.
 - **[open] `scripts/capture_fixtures.jl` finds illiquid markets.** Market
   discovery returned `KXMVECROSSCATEGORY-...`, a provisional parlay with an
   empty order book, which makes for useless fixtures.

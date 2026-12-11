@@ -7,6 +7,7 @@ module KalshiSDK
     import Base64: base64encode # encode the signature of a request
     import Dates: DateTime, unix2datetime, datetime2unix, now, UTC # the timestamps on the records
     import Dates: format, @dateformat_str # naming the recorder's hourly files
+    import Dates: Date # checking a date that is written as text
     import Dates: Millisecond, Minute # the fraction of a second and the zone offset of a timestamp
     import DataFrames: DataFrame, metadata, metadata! # tables for the responses
 
@@ -42,6 +43,9 @@ module KalshiSDK
     export AbstractKalshiEndpointModel, AbstractKalshiExchangeEndpointModel
     export AbstractKalshiMarketDataEndpointModel, AbstractKalshiMarketEndpointModel, AbstractKalshiEventEndpointModel
     export AbstractKalshiHistoricalEndpointModel, AbstractKalshiPortfolioEndpointModel, AbstractKalshiTradingEndpointModel
+    export AbstractKalshiLiveDataEndpointModel, AbstractKalshiCommunicationsEndpointModel
+    export AbstractKalshiMarketCreationEndpointModel, AbstractKalshiAccountEndpointModel
+    export AbstractKalshiFCMEndpointModel
     export AbstractKalshiOrderModel
 
     # the errors, and the order that the trading verbs return -
@@ -80,6 +84,9 @@ module KalshiSDK
     export MyKalshiGetExchangeScheduleEndpointModel
     export MyKalshiGetUserDataTimestampEndpointModel
     export MyKalshiGetSeriesFeeChangesEndpointModel
+    export MyKalshiGetIncentiveProgramsEndpointModel
+    export MyKalshiGetIncentiveSchedulesEndpointModel
+    export MyKalshiGetDlpProgramsEndpointModel
 
     # market endpoints -
     export MyKalshiGetMarketsEndpointModel
@@ -100,6 +107,10 @@ module KalshiSDK
     export MyKalshiGetMultivariateEventsEndpointModel
     export MyKalshiGetMarketCandlesticksByEventEndpointModel
     export MyKalshiGetEventForecastPercentilesHistoryEndpointModel
+    export MyKalshiGetTagsForSeriesCategoriesEndpointModel
+    export MyKalshiGetFiltersForSportsEndpointModel
+    export MyKalshiGetMultivariateEventCollectionEndpointModel
+    export MyKalshiGetMultivariateEventCollectionsEndpointModel
 
     # historical endpoints -
     export MyKalshiGetHistoricalCutoffEndpointModel
@@ -116,6 +127,24 @@ module KalshiSDK
     export MyKalshiGetPositionsEndpointModel
     export MyKalshiGetFillsEndpointModel
     export MyKalshiGetSettlementsEndpointModel
+    export MyKalshiSetEventContractExitTriggerEndpointModel
+    export MyKalshiGetEventContractExitTriggersEndpointModel
+    export MyKalshiDeleteEventContractExitTriggerEndpointModel
+    export MyKalshiIntraExchangeInstanceTransferEndpointModel
+    export MyKalshiGetIntraExchangeInstanceTransfersEndpointModel
+    export MyKalshiGetIntraExchangeInstanceTransferEndpointModel
+    export MyKalshiCreateSubaccountEndpointModel
+    export MyKalshiApplySubaccountTransferEndpointModel
+    export MyKalshiGetSubaccountBalancesEndpointModel
+    export MyKalshiGetSubaccountTransfersEndpointModel
+    export MyKalshiUpdateSubaccountNettingEndpointModel
+    export MyKalshiGetSubaccountNettingEndpointModel
+    export MyKalshiGetCreditHistoryEndpointModel
+    export MyKalshiGetDepositsEndpointModel
+    export MyKalshiGetWithdrawalsEndpointModel
+    export MyKalshiGetPortfolioRestingOrderTotalValueEndpointModel
+    export MyKalshiGetTargetBalanceAllocationEndpointModel
+    export MyKalshiSetTargetBalanceAllocationEndpointModel
 
     # trading endpoints -
     export MyKalshiGetOrdersEndpointModel
@@ -129,5 +158,94 @@ module KalshiSDK
     export MyKalshiCancelAllOrdersEndpointModel
     export MyKalshiAmendOrderEndpointModel
     export MyKalshiDecreaseOrderEndpointModel
+    export MyKalshiCreateOrderWithExitTriggerEndpointModel
+    export MyKalshiGetOrderGroupsEndpointModel
+    export MyKalshiCreateOrderGroupEndpointModel
+    export MyKalshiGetOrderGroupEndpointModel
+    export MyKalshiDeleteOrderGroupEndpointModel
+    export MyKalshiResetOrderGroupEndpointModel
+    export MyKalshiTriggerOrderGroupEndpointModel
+    export MyKalshiUpdateOrderGroupLimitEndpointModel
+
+    # communications endpoints: requests for quotes, quotes, and block trades -
+    export MyKalshiGetCommunicationsIDEndpointModel
+    export MyKalshiGetBlockTradeProposalsEndpointModel
+    export MyKalshiProposeBlockTradeEndpointModel
+    export MyKalshiCancelBlockTradeProposalEndpointModel
+    export MyKalshiAcceptBlockTradeProposalEndpointModel
+    export MyKalshiRejectBlockTradeProposalEndpointModel
+    export MyKalshiGetRFQsEndpointModel
+    export MyKalshiCreateRFQEndpointModel
+    export MyKalshiGetRFQEndpointModel
+    export MyKalshiDeleteRFQEndpointModel
+    export MyKalshiGetRFQQuoteEndpointModel
+    export MyKalshiDeleteRFQQuoteEndpointModel
+    export MyKalshiAcceptRFQQuoteEndpointModel
+    export MyKalshiConfirmRFQQuoteEndpointModel
+    export MyKalshiGetRFQBatchesEndpointModel
+    export MyKalshiCreateRFQBatchEndpointModel
+    export MyKalshiGetRFQBatchEndpointModel
+    export MyKalshiDeleteRFQBatchEndpointModel
+    export MyKalshiGetRFQBatchBestQuotesEndpointModel
+    export MyKalshiAcceptRFQBatchEndpointModel
+    export MyKalshiGetRFQBatchQuotesEndpointModel
+    export MyKalshiCreateRFQBatchQuoteEndpointModel
+    export MyKalshiDeleteRFQBatchQuoteEndpointModel
+    export MyKalshiConfirmRFQBatchQuoteEndpointModel
+    export MyKalshiGetQuotesEndpointModel
+    export MyKalshiCreateQuoteEndpointModel
+    export MyKalshiGetQuoteStatsEndpointModel
+    export MyKalshiGetQuoteEndpointModel
+    export MyKalshiDeleteQuoteEndpointModel
+    export MyKalshiAcceptQuoteEndpointModel
+    export MyKalshiConfirmQuoteEndpointModel
+
+    # account endpoints: API keys and the API usage tier -
+    export MyKalshiGetApiKeysEndpointModel
+    export MyKalshiCreateApiKeyEndpointModel
+    export MyKalshiGenerateApiKeyEndpointModel
+    export MyKalshiDeleteApiKeyEndpointModel
+    export MyKalshiGetAccountApiLimitsEndpointModel
+    export MyKalshiUpgradeAccountApiUsageLevelEndpointModel
+    export MyKalshiGetAccountApiUsageLevelVolumeProgressEndpointModel
+    export MyKalshiGetAccountEndpointCostsEndpointModel
+
+    # live data endpoints: milestones, live data, and structured targets -
+    export MyKalshiGetLiveDataByMilestoneEndpointModel
+    export MyKalshiGetLiveDataEndpointModel
+    export MyKalshiGetLiveDatasEndpointModel
+    export MyKalshiGetGameStatsEndpointModel
+    export MyKalshiGetEventLiveDataEndpointModel
+    export MyKalshiGetWeatherIndexEndpointModel
+    export MyKalshiGetWeatherIndexCalibrationsEndpointModel
+    export MyKalshiGetStructuredTargetsEndpointModel
+    export MyKalshiGetStructuredTargetEndpointModel
+    export MyKalshiGetMilestoneEndpointModel
+    export MyKalshiGetMilestonesEndpointModel
+
+    # market creation endpoints: combo, weather, concert, and flight markets -
+    export MyKalshiCreateWeatherPointMarketEndpointModel
+    export MyKalshiGetWeatherPointAvailabilityEndpointModel
+    export MyKalshiCreateConcertCancellationMarketEndpointModel
+    export MyKalshiGetConcertCancellationAvailabilityEndpointModel
+    export MyKalshiGetConcertsEndpointModel
+    export MyKalshiSearchConcertsEndpointModel
+    export MyKalshiCreateFlightDisruptionMarketEndpointModel
+    export MyKalshiGetFlightDisruptionAvailabilityEndpointModel
+    export MyKalshiGetFlightsEndpointModel
+    export MyKalshiCreateMarketInMultivariateEventCollectionEndpointModel
+
+    # FCM endpoints: the subtraders of a futures commission merchant -
+    export MyKalshiGetFCMFillsEndpointModel
+    export MyKalshiGetFCMOrdersEndpointModel
+    export MyKalshiListFCMSubtradersEndpointModel
+    export MyKalshiCreateFCMSubtraderEndpointModel
+    export MyKalshiGetFCMEventContractDailyCapEndpointModel
+    export MyKalshiUpdateFCMEventContractDailyCapEndpointModel
+    export MyKalshiDeleteFCMEventContractDailyCapEndpointModel
+    export MyKalshiGetFCMSubtraderBlockedCategoriesEndpointModel
+    export MyKalshiUpdateFCMSubtraderBlockedCategoriesEndpointModel
+    export MyKalshiGetFCMPositionsEndpointModel
+    export MyKalshiCreateFCMPositionTransferEndpointModel
 
 end # module KalshiSDK

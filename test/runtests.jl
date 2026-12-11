@@ -104,39 +104,20 @@ function logged_events(directory::String)::Vector{Any}
     return events;
 end
 
-# a request body that the exchange would read, for each endpoint that sends one -
-const ORDER_BODY = Dict{String,Any}("ticker" => "M1", "side" => "bid", "count" => "1.00",
-    "price" => "0.4200", "time_in_force" => "good_till_canceled",
-    "self_trade_prevention_type" => "taker_at_cross");
-const REQUEST_BODIES = Dict{Any,Dict{String,Any}}(
-    MyKalshiCreateOrderEndpointModel => ORDER_BODY,
-    MyKalshiBatchCreateOrdersEndpointModel => Dict{String,Any}("orders" => [ORDER_BODY]),
-    MyKalshiBatchCancelOrdersEndpointModel => Dict{String,Any}("orders" => [Dict("order_id" => "O1")]),
-    MyKalshiAmendOrderEndpointModel => Dict{String,Any}("ticker" => "M1", "side" => "bid",
-        "count" => "1.00"),
-    MyKalshiDecreaseOrderEndpointModel => Dict{String,Any}("reduce_by" => "1.00"));
+# every operation of the Kalshi trade API: its method, its path, its model, and
+# a value for each required key of the model. See test/operations.jl -
+include(joinpath(@__DIR__, "operations.jl"));
 
-# build a model of type T from a plausible value for each of its required fields -
+# the required keys of each model, from the table of operations -
+const REQUIRED_DATA = Dict{Any,NamedTuple}();
+for (method, path, model, data) ∈ KALSHI_OPERATIONS
+    REQUIRED_DATA[model] = data;
+end
+
+# build a model of type T from the value that the table of operations holds for
+# each of its required keys -
 function build_with_required_fields(T::Type)
-
-    data = Dict{Symbol,Any}();
-    for field ∈ fieldnames(T)
-
-        field_type = fieldtype(T, field);
-        if (Nothing <: field_type)
-            continue;   # optional, leave it out
-        end
-
-        if (field_type === String)
-            data[field] = "TEST";
-        elseif (field_type === Int64)
-            data[field] = 1;
-        else
-            data[field] = REQUEST_BODIES[T];
-        end
-    end
-
-    return build(T, (; data...));
+    return build(T, REQUIRED_DATA[T]);
 end
 
 # the message of the error that `body` throws, or "" when it throws nothing -
@@ -162,7 +143,46 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
     # ------------------------------------------------------------- hierarchy
 
     @testset "coverage" begin
-        @test length(ENDPOINT_TYPES) == 43
+        @test length(ENDPOINT_TYPES) == 147
+    end
+
+    @testset "the table of operations holds every model once" begin
+
+        # 147 operations in Kalshi's OpenAPI document, version 3.40.0
+        @test length(KALSHI_OPERATIONS) == 147
+
+        models = [row[3] for row ∈ KALSHI_OPERATIONS];
+        @test length(unique(models)) == 147
+        @test Set(models) == Set(ENDPOINT_TYPES)
+
+        # no two operations share a method and a path
+        @test length(unique([(row[1], row[2]) for row ∈ KALSHI_OPERATIONS])) == 147
+    end
+
+    @testset "every model sends the method and the path of its operation" begin
+        for (method, path, T, data) ∈ KALSHI_OPERATIONS
+
+            model = build(T, data);
+            @test KalshiSDK._http_method(model) == method
+
+            # the path of the operation, with any text but a slash where the
+            # document writes a parameter such as {ticker}
+            pieces = String[];
+            for piece ∈ split(path, "/")
+                if (startswith(piece, "{") == true)
+                    push!(pieces, "[^/?]+");
+                else
+                    push!(pieces, piece);
+                end
+            end
+            pattern = Regex("^" * KALSHI_DEMO_BASE_URL * "/trade-api/v2" * join(pieces, "/") * "(\\?.*)?\$");
+
+            matched = (isnothing(match(pattern, url(CLIENT, model))) == false);
+            if (matched == false)
+                @info "the URL does not match the path of the operation" T path url(CLIENT, model)
+            end
+            @test matched == true
+        end
     end
 
     @testset "every endpoint sits under the right branch" begin
@@ -178,6 +198,15 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test MyKalshiGetExchangeStatusEndpointModel <: AbstractKalshiExchangeEndpointModel
         @test MyKalshiGetBalanceEndpointModel <: AbstractKalshiPortfolioEndpointModel
         @test MyKalshiCreateOrderEndpointModel <: AbstractKalshiTradingEndpointModel
+        @test MyKalshiCreateOrderGroupEndpointModel <: AbstractKalshiTradingEndpointModel
+        @test MyKalshiCreateRFQEndpointModel <: AbstractKalshiCommunicationsEndpointModel
+        @test MyKalshiGetApiKeysEndpointModel <: AbstractKalshiAccountEndpointModel
+        @test MyKalshiGetMilestonesEndpointModel <: AbstractKalshiLiveDataEndpointModel
+        @test MyKalshiGetMilestonesEndpointModel <: AbstractKalshiMarketDataEndpointModel
+        @test MyKalshiCreateWeatherPointMarketEndpointModel <: AbstractKalshiMarketCreationEndpointModel
+        @test MyKalshiGetFCMOrdersEndpointModel <: AbstractKalshiFCMEndpointModel
+        @test MyKalshiGetIncentiveProgramsEndpointModel <: AbstractKalshiExchangeEndpointModel
+        @test MyKalshiGetSubaccountBalancesEndpointModel <: AbstractKalshiPortfolioEndpointModel
 
         # the split that matters: nothing that writes is public market data -
         @test !(MyKalshiCreateOrderEndpointModel <: AbstractKalshiMarketDataEndpointModel)
@@ -474,10 +503,11 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
 
     # --------------------------------------------------------------- traits
 
-    @testset "the write endpoints are exactly the seven that write" begin
+    @testset "the write endpoints are the 52 that the document lists, and none is market data" begin
         writers = filter(T -> KalshiSDK._http_method(build_with_required_fields(T)) != "GET",
             ENDPOINT_TYPES);
-        @test length(writers) == 7
+        @test length(writers) == 52
+        @test length(writers) == count(row -> row[1] != "GET", KALSHI_OPERATIONS)
 
         @test KalshiSDK._http_method(build_with_required_fields(
             MyKalshiCreateOrderEndpointModel)) == "POST"
@@ -485,16 +515,20 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
             MyKalshiCancelOrderEndpointModel)) == "DELETE"
         @test KalshiSDK._http_method(build(MyKalshiGetMarketsEndpointModel)) == "GET"
 
-        # nothing that writes sits outside the trading branch -
+        # nothing that writes is public market data. A function that takes an
+        # AbstractKalshiMarketDataEndpointModel can never change anything -
         for T ∈ writers
-            @test T <: AbstractKalshiTradingEndpointModel
+            @test (T <: AbstractKalshiMarketDataEndpointModel) == false
         end
+
+        @test KalshiSDK._http_method(build_with_required_fields(
+            MyKalshiUpdateOrderGroupLimitEndpointModel)) == "PUT"
     end
 
     @testset "a paginated endpoint has a cursor to page with" begin
         paginated = filter(T -> KalshiSDK._is_paginated(build_with_required_fields(T)),
             ENDPOINT_TYPES);
-        @test length(paginated) == 14
+        @test length(paginated) == 30
 
         for T ∈ paginated
             @test in(:cursor, fieldnames(T))
@@ -508,6 +542,297 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         model = build(MyKalshiCreateOrderEndpointModel, (payload = ORDER_BODY,));
         @test KalshiSDK._request_body(model)["side"] == "bid"
         @test isnothing(KalshiSDK._request_body(build(MyKalshiGetMarketsEndpointModel)))
+    end
+
+    @testset "a request body is built from the fields, and a field left out is left out" begin
+
+        model = build(MyKalshiCreateRFQEndpointModel, (market_ticker = "M1", contracts = 10,
+            rest_remainder = false));
+        @test KalshiSDK._request_body(model) == Dict{String,Any}("market_ticker" => "M1",
+            "contracts" => 10, "rest_remainder" => false)
+
+        # the body fields are not part of the URL
+        @test url(CLIENT, model) == KALSHI_DEMO_BASE_URL * "/trade-api/v2/communications/rfqs"
+
+        # a path field, two query fields, and one body field, each in its place
+        model = build(MyKalshiUpdateOrderGroupLimitEndpointModel, (order_group_id = "G1",
+            subaccount = 2, contracts_limit = 25));
+        @test url(CLIENT, model) == KALSHI_DEMO_BASE_URL *
+            "/trade-api/v2/portfolio/order_groups/G1/limit?subaccount=2"
+        @test KalshiSDK._request_body(model) == Dict{String,Any}("contracts_limit" => 25)
+
+        # a write with no body fields sends no body
+        model = build(MyKalshiResetOrderGroupEndpointModel, (order_group_id = "G1",));
+        @test isnothing(KalshiSDK._request_body(model)) == true
+
+        # a list of dictionaries goes into the body as a list of dictionaries
+        model = build(MyKalshiSetTargetBalanceAllocationEndpointModel, (allocations = [
+            Dict("exchange_index" => 0, "percent" => 60), Dict("exchange_index" => 1, "percent" => 40)],));
+        body = KalshiSDK._request_body(model);
+        @test length(body["allocations"]) == 2
+        @test body["allocations"][2]["percent"] == 40
+        @test JSON.parse(JSON.json(body))["allocations"][1]["exchange_index"] == 0
+    end
+
+    @testset "a list in the query string repeats its key" begin
+
+        model = build(MyKalshiGetLiveDatasEndpointModel, (milestone_ids = ["a", "b c"],));
+        @test url(CLIENT, model) == KALSHI_DEMO_BASE_URL *
+            "/trade-api/v2/live_data/batch?milestone_ids=a&milestone_ids=b%20c"
+
+        model = build(MyKalshiGetStructuredTargetsEndpointModel, (ids = ["x", "y"], page_size = 50));
+        @test endswith(url(CLIENT, model), "/structured_targets?ids=x&ids=y&page_size=50") == true
+
+        # a list that was left out adds nothing
+        @test endswith(url(CLIENT, build(MyKalshiGetStructuredTargetsEndpointModel)),
+            "/structured_targets") == true
+    end
+
+    @testset "the order books and the forecast percentiles take a list, and send it as a repeated key" begin
+
+        # the exchange reads tickers=A,B as one ticker, and returns one book
+        model = build(MyKalshiGetMarketOrderbooksEndpointModel, (tickers = ["M1", "M2"],));
+        @test model.tickers == ["M1", "M2"]
+        @test url(CLIENT, model) == KALSHI_DEMO_BASE_URL *
+            "/trade-api/v2/markets/orderbooks?tickers=M1&tickers=M2"
+        @test_throws ArgumentError build(MyKalshiGetMarketOrderbooksEndpointModel, (tickers = "M1,M2",))
+        @test_throws ArgumentError build(MyKalshiGetMarketOrderbooksEndpointModel, (tickers = String[],))
+        too_many = ["M$(index)" for index ∈ 1:101];
+        @test_throws ArgumentError build(MyKalshiGetMarketOrderbooksEndpointModel, (tickers = too_many,))
+
+        # the exchange refuses percentiles=2500,5000: each value is a whole number of its own
+        forecast = (series_ticker = "S1", ticker = "E1", percentiles = [2500, 5000, 7500],
+            start_ts = 100, end_ts = 200, period_interval = 60);
+        model = build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel, forecast);
+        @test model.percentiles == [2500, 5000, 7500]
+        @test occursin("percentiles=2500&percentiles=5000&percentiles=7500", url(CLIENT, model)) == true
+        @test_throws ArgumentError build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel,
+            merge(forecast, (percentiles = "2500,5000",)))
+        @test_throws ArgumentError build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel,
+            merge(forecast, (percentiles = [2500.0],)))
+        @test_throws ArgumentError build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel,
+            merge(forecast, (percentiles = Int64[],)))
+        @test_throws ArgumentError build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel,
+            merge(forecast, (percentiles = collect(1:11),)))
+
+        # a percentile runs from 0 to 9999, and the message names the entry
+        message = error_message(() -> build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel,
+            merge(forecast, (percentiles = [5000, 10000],))));
+        @test occursin("entry 2", message) == true
+        @test occursin("9999", message) == true
+    end
+
+    @testset "a list is checked: its type, its length, and the keys of each entry" begin
+
+        # text where a list goes, and a list that holds the wrong thing
+        @test_throws ArgumentError build(MyKalshiGetLiveDatasEndpointModel, (milestone_ids = "a",))
+        @test_throws ArgumentError build(MyKalshiGetLiveDatasEndpointModel, (milestone_ids = [1, 2],))
+        @test_throws ArgumentError build(MyKalshiGetLiveDatasEndpointModel, (milestone_ids = ["a", " "],))
+
+        # the exchange takes at most 100 milestones in one request
+        too_many = ["m$(index)" for index ∈ 1:101];
+        message = error_message(() -> build(MyKalshiGetLiveDatasEndpointModel, (milestone_ids = too_many,)));
+        @test occursin("milestone_ids", message) == true
+        @test occursin("100", message) == true
+
+        # a batch needs at least two children
+        one_child = [Dict("market_ticker" => "M1")];
+        @test_throws ArgumentError build(MyKalshiCreateRFQBatchEndpointModel, (children = one_child,))
+        @test_throws ArgumentError build(MyKalshiCreateRFQBatchEndpointModel, (children = ["M1", "M2"],))
+
+        # each entry of min_bids needs both of its keys, and the message names the key
+        bids = [Dict("rfq_id" => "R1", "bid_dollars" => "0.50"), Dict("rfq_id" => "R2")];
+        message = error_message(() -> build(MyKalshiAcceptRFQBatchEndpointModel, (rfq_batch_id = "B1",
+            accepted_side = "yes", min_bids = bids)));
+        @test occursin("bid_dollars", message) == true
+        @test occursin("entry 2", message) == true
+
+        # a scope that the exchange does not have
+        @test_throws ArgumentError build(MyKalshiGenerateApiKeyEndpointModel, (name = "k", scopes = ["admin"]))
+        @test build(MyKalshiGenerateApiKeyEndpointModel, (name = "k", scopes = ["read"])).scopes == ["read"]
+
+        # a dictionary field needs the keys that the exchange requires
+        @test_throws ArgumentError build(MyKalshiSetEventContractExitTriggerEndpointModel, (ticker = "M1",
+            take_profit_price = "0.80", slippage = Dict("unit" => "bps")))
+    end
+
+    @testset "an amount written as text must be a number, and a date must be a date" begin
+
+        quote_data = (rfq_id = "R1", yes_bid = "0.56", no_bid = "0.42", rest_remainder = false);
+        @test build(MyKalshiCreateQuoteEndpointModel, quote_data).yes_bid == "0.56"
+        @test_throws ArgumentError build(MyKalshiCreateQuoteEndpointModel, merge(quote_data, (yes_bid = "fifty",)))
+        @test_throws ArgumentError build(MyKalshiCreateQuoteEndpointModel, merge(quote_data, (no_bid = "-0.42",)))
+        @test_throws ArgumentError build(MyKalshiCreateQuoteEndpointModel, merge(quote_data, (no_bid = "0.4.2",)))
+
+        # a price given as a number is refused: the key takes text
+        @test_throws ArgumentError build(MyKalshiCreateQuoteEndpointModel, merge(quote_data, (yes_bid = 0.56,)))
+
+        flight = (carrier = "AA", flight_number = "100", date = "2026-12-31");
+        @test build(MyKalshiGetFlightsEndpointModel, flight).date == "2026-12-31"
+        @test_throws ArgumentError build(MyKalshiGetFlightsEndpointModel, merge(flight, (date = "12/31/2026",)))
+        @test_throws ArgumentError build(MyKalshiGetFlightsEndpointModel, merge(flight, (date = "2026-02-30",)))
+
+        # text that is longer than the exchange takes
+        @test_throws ArgumentError build(MyKalshiGetFlightsEndpointModel, merge(flight, (carrier = "AAL",)))
+        @test_throws ArgumentError build(MyKalshiSearchConcertsEndpointModel, (q = repeat("a", 81),))
+    end
+
+    @testset "the limits of the new endpoints" begin
+
+        # a transfer of nothing is refused, and a transfer between unknown accounts
+        transfer = (source = "event_contract", destination = "margined", amount = 10000);
+        @test build(MyKalshiIntraExchangeInstanceTransferEndpointModel, transfer).amount == 10000
+        @test_throws ArgumentError build(MyKalshiIntraExchangeInstanceTransferEndpointModel,
+            merge(transfer, (amount = 0,)))
+        @test_throws ArgumentError build(MyKalshiIntraExchangeInstanceTransferEndpointModel,
+            merge(transfer, (source = "savings",)))
+
+        # the batches endpoint takes at most 20 batches on a page
+        @test_throws ArgumentError build(MyKalshiGetRFQBatchesEndpointModel, (limit = 21,))
+
+        # a position transfer moves NO with a negative number, so a negative number is taken
+        move = (source_subtrader_id = "u_a", target_subtrader_id = "e_b", market_ticker = "M1",
+            position_centicount = -500, price_centicents = 4500);
+        @test build(MyKalshiCreateFCMPositionTransferEndpointModel, move).position_centicount == -500
+        @test_throws ArgumentError build(MyKalshiCreateFCMPositionTransferEndpointModel,
+            merge(move, (price_centicents = 10001,)))
+
+        # the weather window: the hours, and a range of time that ends before it starts
+        @test_throws ArgumentError build(MyKalshiGetWeatherIndexEndpointModel, (city = "miami", from = 20, to = 10))
+
+        # an identifier that goes into the path cannot change the path
+        @test_throws ArgumentError build(MyKalshiDeleteApiKeyEndpointModel, (api_key = "a/b",))
+        @test_throws ArgumentError build(MyKalshiGetRFQQuoteEndpointModel, (rfq_id = "R1", quote_id = "",))
+
+        # the limit of the milestones endpoint is required
+        message = error_message(() -> build(MyKalshiGetMilestonesEndpointModel));
+        @test occursin("limit", message) == true
+    end
+
+    @testset "an order with an exit trigger needs the order keys and the trigger" begin
+
+        @test_throws ArgumentError build(MyKalshiCreateOrderWithExitTriggerEndpointModel,
+            (payload = ORDER_BODY,))
+        model = build(MyKalshiCreateOrderWithExitTriggerEndpointModel,
+            (payload = ORDER_WITH_EXIT_TRIGGER_BODY,));
+        @test KalshiSDK._request_body(model)["exit_trigger"]["take_profit_price"] == "0.8000"
+        @test endswith(url(CLIENT, model), "/portfolio/events/orders/with_exit_trigger") == true
+    end
+
+    @testset "submit sends an order with an exit trigger to the endpoint for it" begin
+        port = free_port();
+        seen = Any[];
+        server = HTTP.serve!("127.0.0.1", port) do request
+            push!(seen, (request.method, request.target, String(request.body)));
+            return HTTP.Response(201, """{"order_id":"O1","fill_count":"0.00",
+                "remaining_count":"1.00","ts_ms":1}""");
+        end
+
+        order = build(MyKalshiLimitOrderModel, (ticker = "M1", action = "buy", side = "yes",
+            count = 1.0, price = 0.42));
+
+        # with the keyword, the order goes to the endpoint that attaches the bracket
+        placed = submit(local_client(port), order;
+            exit_trigger = Dict("take_profit_price" => "0.8000"));
+        @test placed.order_id == "O1"
+        @test seen[1][1] == "POST"
+        @test seen[1][2] == "/trade-api/v2/portfolio/events/orders/with_exit_trigger"
+        body = JSON.parse(seen[1][3]);
+        @test body["exit_trigger"] == Dict{String,Any}("take_profit_price" => "0.8000")
+        @test body["price"] == "0.4200"
+
+        # without the keyword, nothing changes: the plain order endpoint, and no trigger
+        submit(local_client(port), order);
+        @test seen[2][2] == "/trade-api/v2/portfolio/events/orders"
+        @test haskey(JSON.parse(seen[2][3]), "exit_trigger") == false
+
+        close(server);
+    end
+
+    @testset "a write is sent with its method, its path, and its JSON body" begin
+        port = free_port();
+        seen = Any[];
+        server = HTTP.serve!("127.0.0.1", port) do request
+            push!(seen, (request.method, request.target, String(request.body)));
+
+            # the exchange answers a delete with no body at all
+            if (request.method == "DELETE")
+                return HTTP.Response(204, "");
+            end
+            return HTTP.Response(200, """{"order_group_id":"G1","subaccount":0}""");
+        end
+
+        client = local_client(port);
+
+        # PUT, with one body field
+        api(client, build(MyKalshiUpdateOrderGroupLimitEndpointModel, (order_group_id = "G1",
+            contracts_limit = 25)));
+        @test seen[1][1] == "PUT"
+        @test seen[1][2] == "/trade-api/v2/portfolio/order_groups/G1/limit"
+        @test JSON.parse(seen[1][3]) == Dict{String,Any}("contracts_limit" => 25)
+
+        # PUT, with no body
+        api(client, build(MyKalshiResetOrderGroupEndpointModel, (order_group_id = "G1",)));
+        @test seen[2][1] == "PUT"
+        @test seen[2][3] == ""
+
+        # POST, and the response is read into a table
+        table = api(client, build(MyKalshiCreateOrderGroupEndpointModel, (contracts_limit = 25,)));
+        @test seen[3][1] == "POST"
+        @test seen[3][2] == "/trade-api/v2/portfolio/order_groups/create"
+        @test table.order_group_id == ["G1"]
+
+        # DELETE, and a response with no body is an empty table, not an error
+        table = api(client, build(MyKalshiDeleteRFQEndpointModel, (rfq_id = "R1",)));
+        @test seen[4][1] == "DELETE"
+        @test seen[4][2] == "/trade-api/v2/communications/rfqs/R1"
+        @test isa(table, DataFrame) == true
+        @test size(table) == (0, 0)
+
+        close(server);
+    end
+
+    @testset "a response with no body is an empty table" begin
+        @test size(process_generic_response_dataframe(MyKalshiDeleteRFQEndpointModel, "")) == (0, 0)
+        @test size(process_generic_response_dataframe(MyKalshiDeleteRFQEndpointModel, " \n")) == (0, 0)
+    end
+
+    @testset "the cursor of the incentive programs is read from next_cursor" begin
+        @test KalshiSDK._next_cursor("""{"incentive_programs":[],"next_cursor":"abc"}""") == "abc"
+        @test isnothing(KalshiSDK._next_cursor("""{"incentive_programs":[],"next_cursor":""}""")) == true
+        @test KalshiSDK._next_cursor("""{"cursor":"first","next_cursor":"second"}""") == "first"
+
+        # and api follows it
+        port = free_port();
+        requests = Ref(0);
+        server = HTTP.serve!("127.0.0.1", port) do request
+            requests[] += 1;
+            if (occursin("cursor=abc", request.target) == true)
+                return HTTP.Response(200, """{"incentive_programs":[{"id":"p2"}],"next_cursor":""}""");
+            end
+            return HTTP.Response(200, """{"incentive_programs":[{"id":"p1"}],"next_cursor":"abc"}""");
+        end
+
+        table = api(local_client(port), build(MyKalshiGetIncentiveProgramsEndpointModel));
+        @test requests[] == 2
+        @test table.id == ["p1", "p2"]
+
+        close(server);
+    end
+
+    @testset "the FCM endpoints read orders, fills, and positions with the typed handlers" begin
+        orders = KalshiSDK._default_handler(MyKalshiGetFCMOrdersEndpointModel, """{"orders":[]}""");
+        @test names(orders) == names(process_orders_response_dataframe(
+            MyKalshiGetOrdersEndpointModel, """{"orders":[]}"""))
+
+        fills = KalshiSDK._default_handler(MyKalshiGetFCMFillsEndpointModel, """{"fills":[]}""");
+        @test names(fills) == names(process_fills_response_dataframe(
+            MyKalshiGetFillsEndpointModel, """{"fills":[]}"""))
+
+        positions = KalshiSDK._default_handler(MyKalshiGetFCMPositionsEndpointModel,
+            """{"market_positions":[],"event_positions":[]}""");
+        @test names(positions) == names(process_positions_response_dataframe(
+            MyKalshiGetPositionsEndpointModel, """{"market_positions":[],"event_positions":[]}"""))
     end
 
     @testset "the next page URL carries the cursor and leaves the model alone" begin

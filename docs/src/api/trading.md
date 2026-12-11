@@ -3,9 +3,10 @@
 Five verbs place and manage orders. Each builds the write model its endpoint
 needs, sends it through [`api`](@ref), and returns an [`Order`](@ref).
 
-**These are the only functions in the package that can spend money.** Everything
-else reads. Two things make an accident much less likely, and both are worth
-doing before the first `submit`:
+**These verbs place orders, and an order spends money.** The other calls that
+change your account are [`api`](@ref) calls with a model that the pages under
+Endpoints mark with **writes**. Two things make an accident much less likely,
+and both are worth doing before the first `submit`:
 
 - Develop against the demo exchange. It takes the same requests and returns the same shapes, and nothing on it is real.
 - Use a read-only API key for anything that is not trading. A read-only key cannot drive any of these verbs, which is a stronger guarantee than any check in Julia.
@@ -64,7 +65,7 @@ sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
 
 ## There is no priceless market order
 
-`MyKalshiMarketOrderModel` takes a **required** price, which looks wrong and is
+The `MyKalshiMarketOrderModel` type takes a **required** price, which looks wrong and is
 not. The create-order request requires a `price` on every order it accepts, and
 the `type` field that distinguishes limit from market exists only on the
 response. An order with no price at all cannot be expressed against this API.

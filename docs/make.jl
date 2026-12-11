@@ -32,6 +32,13 @@ makedocs(;
             "Historical archive"                  => "endpoints/historical.md",
             "Portfolio"                           => "endpoints/portfolio.md",
             "Order endpoints"                     => "endpoints/trading.md",
+            "Requests for quotes"                 => "endpoints/communications.md",
+            "RFQ batches"                         => "endpoints/rfqbatches.md",
+            "Block trades"                        => "endpoints/blocktrades.md",
+            "Markets made on request"             => "endpoints/creation.md",
+            "Milestones and live data"            => "endpoints/livedata.md",
+            "API keys and limits"                 => "endpoints/account.md",
+            "FCM subtraders"                      => "endpoints/fcm.md",
         ],
         "Reference"       => [
             "Client"            => "api/client.md",

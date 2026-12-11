@@ -48,8 +48,8 @@ key_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 private_key_path = "~/.kalshi/demo_private_key.pem"
 ```
 
-The file names the key; it never holds it. `conf/Configuration.toml` and `*.pem`
-are both in the package's `.gitignore`.
+The file names the key; it never holds it. Both `conf/Configuration.toml` and `*.pem`
+are in the package's `.gitignore`.
 
 Develop against `https://external-api.demo.kalshi.co`. The demo exchange takes
 the same requests and returns the same shapes, and nothing on it is real.
@@ -211,4 +211,4 @@ The statuses worth recognising:
 - `401`: the signature was rejected. A key made for the other environment, or a clock more than a few seconds out.
 - `400`: a parameter was missing or malformed.
 - `404`: the ticker or the order does not exist.
-- `429`: the rate limit. `api` sends the request up to five times, with an increasing wait between the attempts, before it throws, so seeing one means the limit was hit hard.
+- `429`: the rate limit. The `api` function sends the request up to five times, with an increasing wait between the attempts, before it throws, so seeing one means the limit was hit hard.

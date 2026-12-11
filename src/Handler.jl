@@ -4,7 +4,7 @@
 # A handler receives the type of the endpoint model and the body of one page as
 # a String, and returns whatever shape the caller wants.
 #
-# `_default_handler` is a generic function with one method per endpoint type, so
+# The `_default_handler` function has one method per endpoint type, so
 # `api(client, model)` with no handler keyword returns the table that fits that
 # endpoint. Dispatch rather than a lookup table means a new endpoint gets its
 # handler by adding a method, and an endpoint with no method of its own falls
@@ -320,6 +320,15 @@ _default_handler(m::Type{MyKalshiGetOrderEndpointModel}, r::String) =
     process_orders_response_dataframe(m, r);
 _default_handler(m::Type{MyKalshiGetHistoricalOrdersEndpointModel}, r::String) =
     process_orders_response_dataframe(m, r);
+
+# the orders, the fills, and the positions of the subtraders of an FCM have the
+# shape of your own, so they use the same handlers -
+_default_handler(m::Type{MyKalshiGetFCMOrdersEndpointModel}, r::String) =
+    process_orders_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetFCMFillsEndpointModel}, r::String) =
+    process_fills_response_dataframe(m, r);
+_default_handler(m::Type{MyKalshiGetFCMPositionsEndpointModel}, r::String) =
+    process_positions_response_dataframe(m, r);
 
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
 
@@ -696,7 +705,7 @@ order endpoint.
     - `outcome_side`, `book_side`: the contract the order is positioned for, `"yes"` or `"no"`, and the side of the YES book the order sits on, `"bid"` or `"ask"`.
     - `order_type`, `status`: e.g. `"limit"` and `"resting"`.
     - `initial_count`, `fill_count`, `remaining_count`: numbers of contracts.
-    - `yes_price`, `no_price`, `price`: prices in dollars. `price` is the price of the `outcome_side` contract.
+    - `yes_price`, `no_price`, `price`: prices in dollars. The `price` column is the price of the `outcome_side` contract.
     - `taker_fill_cost`, `maker_fill_cost`, `taker_fees`, `maker_fees`: dollars.
     - `created_time`, `last_update_time`, `expiration_time`: `DateTime` values in UTC.
 
@@ -875,6 +884,12 @@ they document what the endpoint gives you.
 """
 function process_generic_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
+
+    # a response with no body has no rows and no columns. The exchange answers
+    # several of the write endpoints, e.g. a delete, with no body at all -
+    if (isempty(strip(response)) == true)
+        return DataFrame();
+    end
 
     response_dict = JSON.parse(response);
 

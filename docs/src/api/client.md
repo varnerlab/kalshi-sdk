@@ -39,7 +39,7 @@ The file names the private key; it never contains it. Keep the PEM file outside
 the repository, and keep `conf/Configuration.toml` out of git — the package's
 `.gitignore` excludes both it and `*.pem`.
 
-`stream_url` is optional: left out, it is derived from `base_url`, since Kalshi
+The `stream_url` key is optional: left out, it is derived from `base_url`, since Kalshi
 serves the websocket from the same name with `-ws` added.
 
 ```@docs

@@ -319,7 +319,7 @@ else
         build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = market_ticker, depth = 10)), client);
     _capture("GetMarketOrderbooks",
         build(MyKalshiGetMarketOrderbooksEndpointModel, (
-            tickers = "$(market_ticker),$(second_market_ticker)",)), client);
+            tickers = [market_ticker, second_market_ticker],)), client);
     _capture("BatchGetMarketCandlesticks",
         build(MyKalshiBatchGetMarketCandlesticksEndpointModel, (
             market_tickers = "$(market_ticker),$(second_market_ticker)",
@@ -371,7 +371,7 @@ else
     _capture("GetEventForecastPercentilesHistory",
         build(MyKalshiGetEventForecastPercentilesHistoryEndpointModel, (
             series_ticker = series_ticker, ticker = event_ticker,
-            percentiles = "10,50,90", start_ts = day_ago_ts, end_ts = now_ts,
+            percentiles = [2500, 5000, 7500], start_ts = day_ago_ts, end_ts = now_ts,
             period_interval = 60)), client);
 end
 

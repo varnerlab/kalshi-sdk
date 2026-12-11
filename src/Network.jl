@@ -1,9 +1,9 @@
 # =============================================================================
 # KalshiSDK | the api(...) method, the signing, and the HTTP calls
 # =============================================================================
-# One public entry point. `api(client, model)` builds the URL, signs the
-# request, sends it, follows the pages of a paginated endpoint, and hands each
-# page to a handler.
+# One public entry point. The `api(client, model)` function builds the URL,
+# signs the request, sends it, follows the pages of a paginated endpoint, and
+# hands each page to a handler.
 #
 # The signing is what differs most from an API that carries a key in the query
 # string. Kalshi requires a signature over the text
@@ -61,13 +61,15 @@ function _default_handler end
 """
     _http_method(model::AbstractKalshiEndpointModel) -> String
 
-The HTTP method of an endpoint. Reading is the default, and the seven endpoints
-that write override it below.
+The HTTP method of an endpoint. Reading is the default, and the endpoints that
+write override it below.
 """
 _http_method(model::AbstractKalshiEndpointModel) = "GET";
 
-# the endpoints that write. These are the only calls in the package that can
-# spend money, and they are listed here in one place on purpose -
+# the endpoints that write, listed here in one place on purpose. A call to
+# api(...) with one of these models changes something on the exchange: it places
+# or cancels an order, moves money, makes or deletes a key, or commits to a
+# trade. The order endpoints come first -
 _http_method(model::MyKalshiCreateOrderEndpointModel) = "POST";
 _http_method(model::MyKalshiBatchCreateOrdersEndpointModel) = "POST";
 _http_method(model::MyKalshiAmendOrderEndpointModel) = "POST";
@@ -75,6 +77,63 @@ _http_method(model::MyKalshiDecreaseOrderEndpointModel) = "POST";
 _http_method(model::MyKalshiCancelOrderEndpointModel) = "DELETE";
 _http_method(model::MyKalshiBatchCancelOrdersEndpointModel) = "DELETE";
 _http_method(model::MyKalshiCancelAllOrdersEndpointModel) = "DELETE";
+
+# order groups, and an order with an exit trigger -
+_http_method(model::MyKalshiCreateOrderWithExitTriggerEndpointModel) = "POST";
+_http_method(model::MyKalshiCreateOrderGroupEndpointModel) = "POST";
+_http_method(model::MyKalshiDeleteOrderGroupEndpointModel) = "DELETE";
+_http_method(model::MyKalshiResetOrderGroupEndpointModel) = "PUT";
+_http_method(model::MyKalshiTriggerOrderGroupEndpointModel) = "PUT";
+_http_method(model::MyKalshiUpdateOrderGroupLimitEndpointModel) = "PUT";
+
+# exit triggers on a position, subaccounts, transfers, and the target balance allocation -
+_http_method(model::MyKalshiSetEventContractExitTriggerEndpointModel) = "PUT";
+_http_method(model::MyKalshiDeleteEventContractExitTriggerEndpointModel) = "DELETE";
+_http_method(model::MyKalshiIntraExchangeInstanceTransferEndpointModel) = "POST";
+_http_method(model::MyKalshiCreateSubaccountEndpointModel) = "POST";
+_http_method(model::MyKalshiApplySubaccountTransferEndpointModel) = "POST";
+_http_method(model::MyKalshiUpdateSubaccountNettingEndpointModel) = "PUT";
+_http_method(model::MyKalshiSetTargetBalanceAllocationEndpointModel) = "POST";
+
+# requests for quotes, quotes, and block trades -
+_http_method(model::MyKalshiProposeBlockTradeEndpointModel) = "POST";
+_http_method(model::MyKalshiCancelBlockTradeProposalEndpointModel) = "DELETE";
+_http_method(model::MyKalshiAcceptBlockTradeProposalEndpointModel) = "POST";
+_http_method(model::MyKalshiRejectBlockTradeProposalEndpointModel) = "POST";
+_http_method(model::MyKalshiCreateRFQEndpointModel) = "POST";
+_http_method(model::MyKalshiDeleteRFQEndpointModel) = "DELETE";
+_http_method(model::MyKalshiDeleteRFQQuoteEndpointModel) = "DELETE";
+_http_method(model::MyKalshiAcceptRFQQuoteEndpointModel) = "PUT";
+_http_method(model::MyKalshiConfirmRFQQuoteEndpointModel) = "PUT";
+_http_method(model::MyKalshiCreateRFQBatchEndpointModel) = "POST";
+_http_method(model::MyKalshiDeleteRFQBatchEndpointModel) = "DELETE";
+_http_method(model::MyKalshiAcceptRFQBatchEndpointModel) = "PUT";
+_http_method(model::MyKalshiCreateRFQBatchQuoteEndpointModel) = "POST";
+_http_method(model::MyKalshiDeleteRFQBatchQuoteEndpointModel) = "DELETE";
+_http_method(model::MyKalshiConfirmRFQBatchQuoteEndpointModel) = "PUT";
+_http_method(model::MyKalshiCreateQuoteEndpointModel) = "POST";
+_http_method(model::MyKalshiDeleteQuoteEndpointModel) = "DELETE";
+_http_method(model::MyKalshiAcceptQuoteEndpointModel) = "PUT";
+_http_method(model::MyKalshiConfirmQuoteEndpointModel) = "PUT";
+
+# API keys, and the API usage tier -
+_http_method(model::MyKalshiCreateApiKeyEndpointModel) = "POST";
+_http_method(model::MyKalshiGenerateApiKeyEndpointModel) = "POST";
+_http_method(model::MyKalshiDeleteApiKeyEndpointModel) = "DELETE";
+_http_method(model::MyKalshiUpgradeAccountApiUsageLevelEndpointModel) = "POST";
+
+# markets made on request -
+_http_method(model::MyKalshiCreateWeatherPointMarketEndpointModel) = "POST";
+_http_method(model::MyKalshiCreateConcertCancellationMarketEndpointModel) = "POST";
+_http_method(model::MyKalshiCreateFlightDisruptionMarketEndpointModel) = "POST";
+_http_method(model::MyKalshiCreateMarketInMultivariateEventCollectionEndpointModel) = "POST";
+
+# the subtraders of a futures commission merchant -
+_http_method(model::MyKalshiCreateFCMSubtraderEndpointModel) = "POST";
+_http_method(model::MyKalshiUpdateFCMEventContractDailyCapEndpointModel) = "PUT";
+_http_method(model::MyKalshiDeleteFCMEventContractDailyCapEndpointModel) = "DELETE";
+_http_method(model::MyKalshiUpdateFCMSubtraderBlockedCategoriesEndpointModel) = "PUT";
+_http_method(model::MyKalshiCreateFCMPositionTransferEndpointModel) = "POST";
 
 """
     _is_paginated(model::AbstractKalshiEndpointModel) -> Bool
@@ -98,11 +157,32 @@ _is_paginated(model::MyKalshiGetPositionsEndpointModel) = true;
 _is_paginated(model::MyKalshiGetFillsEndpointModel) = true;
 _is_paginated(model::MyKalshiGetSettlementsEndpointModel) = true;
 _is_paginated(model::MyKalshiGetOrdersEndpointModel) = true;
+_is_paginated(model::MyKalshiGetIncentiveProgramsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetMultivariateEventCollectionsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetIntraExchangeInstanceTransfersEndpointModel) = true;
+_is_paginated(model::MyKalshiGetSubaccountTransfersEndpointModel) = true;
+_is_paginated(model::MyKalshiGetCreditHistoryEndpointModel) = true;
+_is_paginated(model::MyKalshiGetDepositsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetWithdrawalsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetBlockTradeProposalsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetRFQsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetRFQBatchesEndpointModel) = true;
+_is_paginated(model::MyKalshiGetQuotesEndpointModel) = true;
+_is_paginated(model::MyKalshiGetStructuredTargetsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetMilestonesEndpointModel) = true;
+_is_paginated(model::MyKalshiGetFCMFillsEndpointModel) = true;
+_is_paginated(model::MyKalshiGetFCMOrdersEndpointModel) = true;
+_is_paginated(model::MyKalshiGetFCMPositionsEndpointModel) = true;
 
 """
     _request_body(model::AbstractKalshiEndpointModel) -> Union{Nothing,Dict{String,Any}}
 
-The JSON body of a write request, and `nothing` for a read.
+The JSON body of a request, and `nothing` for a request that sends no body.
+
+The order endpoints hold the whole body in a `payload` field, and their methods
+are here. Every other endpoint that sends a body has its method in
+`src/Factory.jl`, beside its `url` method, and that method builds the body from
+the fields of the model.
 """
 _request_body(model::AbstractKalshiEndpointModel) = nothing;
 
@@ -111,6 +191,7 @@ _request_body(model::MyKalshiBatchCreateOrdersEndpointModel) = model.payload;
 _request_body(model::MyKalshiBatchCancelOrdersEndpointModel) = model.payload;
 _request_body(model::MyKalshiAmendOrderEndpointModel) = model.payload;
 _request_body(model::MyKalshiDecreaseOrderEndpointModel) = model.payload;
+_request_body(model::MyKalshiCreateOrderWithExitTriggerEndpointModel) = model.payload;
 
 """
     _signing_path(request_url::String) -> String
@@ -382,11 +463,16 @@ function _next_cursor(body::String)::Union{Nothing,String}
         return nothing;
     end
 
-    if (isa(parsed, Dict) == false || haskey(parsed, "cursor") == false)
+    if (isa(parsed, Dict) == false)
         return nothing;
     end
 
-    token = parsed["cursor"];
+    # the cursor is under "cursor". One endpoint, the incentive programs, sends
+    # it under "next_cursor" -
+    token = get(parsed, "cursor", nothing);
+    if (isnothing(token) == true)
+        token = get(parsed, "next_cursor", nothing);
+    end
     if (isnothing(token) == true || isa(token, String) == false || isempty(token) == true)
         return nothing;
     end
@@ -429,7 +515,7 @@ request, with the JSON body of the model, and is never paginated.
 - `client::KalshiClient`: the client that holds the credentials and the host. See [`load_client`](@ref).
 - `model::AbstractKalshiEndpointModel`: the endpoint model that describes the request.
 - `handler::Function`: the function that receives the type of the model and the body of one page as a `String`. The default returns a `DataFrame`; see [Response handlers](@ref). The results of several pages are merged, which `api` can do for a `DataFrame`, a `Dict`, or a `Vector`. A handler that returns anything else, such as the body itself, works on an endpoint that is not paginated, and on a paginated endpoint with `max_pages = 1`.
-- `max_pages::Union{Nothing,Int}`: the number of pages after which a paginated request stops. `nothing` follows every page.
+- `max_pages::Union{Nothing,Int}`: the number of pages after which a paginated request stops. The default, `nothing`, follows every page.
 
 ### Returns
 - The result of the handler. A paginated endpoint returns the merged result of all pages.

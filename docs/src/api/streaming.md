@@ -57,7 +57,7 @@ wait(stream);          # blocks until stop!(stream), or until the stream fails
 Each callback receives one `Dict` holding `type`, `sid`, `seq`,
 `sending_ts_ms`, `recv_ts_ns`, and the message body under `msg`. The envelope
 comes with it on purpose: the sequence number and the two timestamps belong in
-the record as much as the prices do. `sending_ts_ms` is when Kalshi put the
+the record as much as the prices do. The `sending_ts_ms` field is when Kalshi put the
 message on the wire and `recv_ts_ns` is when it reached you, and the difference
 between them is the only latency measurement you will get.
 
@@ -77,7 +77,7 @@ so the stream does not retry. The error is kept in `stream.failure`,
 
 ## Conflation
 
-`update_interval_ms = 0` sends every change. `100` or `1000` conflates the
+The setting `update_interval_ms = 0` sends every change. A setting of `100` or `1000` conflates the
 changes of a window into one delta per price level.
 
 Real-time is right for a handful of markets. Across hundreds, conflate: a
@@ -122,7 +122,7 @@ time since the last message instead.
 ## Recording a stream to disk
 
 [`connect_recorder`](@ref) and [`record!`](@ref) write a stream to disk for as
-long as they are left running. `scripts/record.jl` is the entry point meant to
+long as they are left running. The `scripts/record.jl` script is the entry point meant to
 be run detached, and `scripts/watchdog.jl` reports on a run in progress.
 
 ```@docs

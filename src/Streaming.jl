@@ -71,7 +71,7 @@ is kept in the `failure` field, and `wait(stream)` throws it.
 - `stream_url::String`: the websocket URL, host plus `/trade-api/ws/v2`.
 - `channels::Set{String}`: the channels subscribed to, e.g. `"orderbook_delta"`.
 - `market_tickers::Set{String}`: the markets subscribed to.
-- `update_interval_ms::Int`: `0` sends every change; `100` or `1000` conflates changes into windows.
+- `update_interval_ms::Int`: the value `0` sends every change; `100` or `1000` conflates changes into windows.
 - `orderbook_snapshot_callbacks`, `orderbook_delta_callbacks`, `trade_callbacks`, `ticker_callbacks`, `fill_callbacks`: the functions called with each data message of that type.
 - `sequence_gap_callbacks`, `connect_callbacks`, `disconnect_callbacks`: the functions called when a sequence gap is found, when a connection opens, and when a connection ends.
 - `last_seq::Dict{Int,Int}`: the last sequence number seen on each subscription.
@@ -795,7 +795,7 @@ your callbacks and add your markets first, then call [`start!`](@ref).
 - `client::KalshiClient`: the client that holds the credentials and the hosts.
 - `channels`: the channels to subscribe to. `"orderbook_delta"` is the book, `"trade"` the public tape, `"ticker_v2"` the top of book, and `"fill"` your own executions.
 - `market_tickers`: the markets to subscribe to. You can also add them later with [`subscribe!`](@ref).
-- `update_interval_ms::Int`: `0` sends every change to the book. `100` or `1000` conflates the changes of a window into one delta per price level, which is the sane choice across hundreds of markets: a real-time subscription to too many markets ends in a dropped connection.
+- `update_interval_ms::Int`: the value `0` sends every change to the book. A value of `100` or `1000` conflates the changes of a window into one delta per price level, which is the sane choice across hundreds of markets: a real-time subscription to too many markets ends in a dropped connection.
 - `stream_url::Union{Nothing,AbstractString}`: the whole websocket URL, path included, e.g. `"wss://external-api-ws.demo.kalshi.co/trade-api/ws/v2"`. `nothing` uses the websocket host of the client plus `/trade-api/ws/v2`. The `stream_url` field of a [`KalshiClient`](@ref) is the host alone; this argument is the host and the path.
 
 ### Returns

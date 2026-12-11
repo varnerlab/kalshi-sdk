@@ -1,6 +1,6 @@
 # Response handlers
 
-[`api`](@ref) hands the body of each page to a handler. `_default_handler` has
+[`api`](@ref) hands the body of each page to a handler. The `_default_handler` function has
 one method per endpoint type, so `api(client, model)` with no `handler` keyword
 already returns the table that fits the endpoint — the **Handler** column on
 each endpoint page says which one.

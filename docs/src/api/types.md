@@ -8,13 +8,18 @@ below it follows the domains of the Kalshi API.
 
 ```
 AbstractKalshiEndpointModel
-├── AbstractKalshiExchangeEndpointModel      status, schedule, fees
-├── AbstractKalshiMarketDataEndpointModel    public data
-│   ├── AbstractKalshiMarketEndpointModel        markets, books, trades, candles
-│   ├── AbstractKalshiEventEndpointModel         events, series, forecasts
-│   └── AbstractKalshiHistoricalEndpointModel    the settled archive
-├── AbstractKalshiPortfolioEndpointModel     balance, positions, fills
-└── AbstractKalshiTradingEndpointModel       orders
+├── AbstractKalshiExchangeEndpointModel          status, schedule, fees, incentives
+├── AbstractKalshiMarketDataEndpointModel        public data
+│   ├── AbstractKalshiMarketEndpointModel            markets, books, trades, candles
+│   ├── AbstractKalshiEventEndpointModel             events, series, collections, forecasts
+│   ├── AbstractKalshiHistoricalEndpointModel        the settled archive
+│   └── AbstractKalshiLiveDataEndpointModel          milestones, live data, structured targets
+├── AbstractKalshiPortfolioEndpointModel         balance, positions, fills, subaccounts, transfers
+├── AbstractKalshiTradingEndpointModel           orders, order groups
+├── AbstractKalshiCommunicationsEndpointModel    requests for quotes, quotes, block trades
+├── AbstractKalshiMarketCreationEndpointModel    combo, weather, concert, and flight markets
+├── AbstractKalshiAccountEndpointModel           API keys, API usage tier
+└── AbstractKalshiFCMEndpointModel               subtraders of a futures commission merchant
 ```
 
 Dispatching on a branch rather than a concrete model is how you write something
@@ -29,11 +34,11 @@ function logged(client, model::AbstractKalshiMarketDataEndpointModel)
 end
 ```
 
-The split that matters most is the one between
-`AbstractKalshiMarketDataEndpointModel` and
-`AbstractKalshiTradingEndpointModel`. Nothing under the first can change your
-account; the write endpoints under the second are the only calls in the package
-that can spend money.
+Nothing under `AbstractKalshiMarketDataEndpointModel` can change your account:
+every model under that type reads. The models that write are under the other branches.
+They place and cancel orders, accept quotes, move money between subaccounts, and
+create or delete API keys. The pages under Endpoints mark each of them with
+**writes**.
 
 ```@docs
 AbstractKalshiEndpointModel
@@ -42,8 +47,13 @@ AbstractKalshiMarketDataEndpointModel
 AbstractKalshiMarketEndpointModel
 AbstractKalshiEventEndpointModel
 AbstractKalshiHistoricalEndpointModel
+AbstractKalshiLiveDataEndpointModel
 AbstractKalshiPortfolioEndpointModel
 AbstractKalshiTradingEndpointModel
+AbstractKalshiCommunicationsEndpointModel
+AbstractKalshiMarketCreationEndpointModel
+AbstractKalshiAccountEndpointModel
+AbstractKalshiFCMEndpointModel
 AbstractKalshiOrderModel
 ```
 

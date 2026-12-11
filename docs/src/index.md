@@ -76,7 +76,8 @@ cannot be fixed after the fact.
 - The **Endpoints** pages cover every endpoint: what each model does, its fields, its URL, whether it paginates, and which handler shapes its response.
 - The **Reference** pages cover the client, `url` and `api`, the handlers, the trading verbs, the stream, and the type hierarchy.
 
-This package is not affiliated with Kalshi Inc. or KalshiEX LLC. The write
-endpoints under `AbstractKalshiTradingEndpointModel` are the only calls in it
-that can spend money; everything else reads, and a read-only API key cannot
-drive any of them.
+This package is not affiliated with Kalshi Inc. or KalshiEX LLC. The package
+covers all 147 operations of the Kalshi trade API. The endpoints that write
+place and cancel orders, accept quotes, move money between subaccounts, and
+create or delete API keys. The Endpoints pages mark each of them with
+**writes**, and a read-only API key cannot drive any of them.
