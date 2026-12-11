@@ -55,12 +55,12 @@ for name ∈ names(KalshiSDK)
         push!(endpoint_types, value);
     end
 end
-if (length(endpoint_types) != 43)
+if (length(endpoint_types) != 147)
     println("FAILED");
-    println("    expected 43 endpoint models, found $(length(endpoint_types))");
+    println("    expected 147 endpoint models, found $(length(endpoint_types))");
     exit(1);
 end
-println("ok (43 endpoint models under 9 abstract types)");
+println("ok (147 endpoint models)");
 
 # --- 4. can every model be built, and every URL built from it? --------------
 print("[4] every model builds a URL ... ");
@@ -68,22 +68,30 @@ key_path = tempname() * ".pem";
 write(key_path, "not a key");
 client = KalshiClient(KALSHI_DEMO_BASE_URL, KALSHI_DEMO_STREAM_URL, "id", key_path, :ed25519);
 
+# the table of operations: the method and the path of each operation, its
+# model, and a value for each required key of the model. The test suite uses
+# the same table -
+include(joinpath(@__DIR__, "..", "test", "operations.jl"));
+
 failures = String[];
-for T ∈ endpoint_types
+built = Set{Any}();
+for (method, path, T, data) ∈ KALSHI_OPERATIONS
     try
-        options = Dict{Symbol,Any}();
-        for field ∈ fieldnames(T)
-            field_type = fieldtype(T, field);
-            Nothing <: field_type && continue;
-            options[field] = field_type === String ? "TEST" :
-                             field_type === Int64 ? 1 :
-                             field_type === Float64 ? 0.5 :
-                             Dict{String,Any}("k" => "v");
+        # build the model from its required keys, and build its URL -
+        request_url = url(client, build(T, data));
+        if (occursin("{", request_url) == true)
+            push!(failures, "$(T): unsubstituted path template");
         end
-        request_url = url(client, T(; options...));
-        occursin("{", request_url) && push!(failures, "$(T): unsubstituted path template");
+        push!(built, T);
     catch exception
         push!(failures, "$(T): " * first(sprint(showerror, exception), 90));
+    end
+end
+
+# every exported model has a row in the table -
+for T ∈ endpoint_types
+    if ((T in built) == false)
+        push!(failures, "$(T): no row in test/operations.jl, or the row did not build");
     end
 end
 rm(key_path; force = true);
@@ -120,8 +128,8 @@ end
 # --- 6. the trading verbs, as far as they go without a network --------------
 print("[6] the order payload converts ... ");
 try
-    payload = KalshiSDK._order_payload(MyKalshiLimitOrderModel(ticker = "M1",
-        action = "buy", side = "yes", count = 1.0, price = 0.42));
+    payload = KalshiSDK._order_payload(build(MyKalshiLimitOrderModel, (ticker = "M1",
+        action = "buy", side = "yes", count = 1.0, price = 0.42)));
     @assert payload["side"] == "bid" "buying YES is a bid on the YES book"
     @assert payload["price"] == "0.4200" "the price is not a FixedPointDollars string"
     @assert payload["count"] == "1.00" "the count is not a FixedPointCount string"
@@ -130,8 +138,8 @@ try
     @assert haskey(payload, "yes_price") == false "yes_price is a V1 field and was sent"
 
     # buying NO at 0.58 is selling YES at 0.42: the same order on the wire -
-    no_payload = KalshiSDK._order_payload(MyKalshiLimitOrderModel(ticker = "M1",
-        action = "buy", side = "no", count = 1.0, price = 0.58));
+    no_payload = KalshiSDK._order_payload(build(MyKalshiLimitOrderModel, (ticker = "M1",
+        action = "buy", side = "no", count = 1.0, price = 0.58)));
     @assert no_payload["side"] == "ask" "buying NO is an ask on the YES book"
     @assert no_payload["price"] == "0.4200" "a NO price was not restated as a YES price"
     println("ok");

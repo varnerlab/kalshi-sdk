@@ -127,14 +127,22 @@ itself is malformed.
 
 **Symptom.** A signed request returns `401` with nothing useful in the body.
 
-**Cause.** Usually **clock skew**. The timestamp is inside the signed text
-(`timestamp + METHOD + path`), so a system clock more than a few seconds off the
-exchange produces a signature the exchange computes differently. The second
-candidate is a read-only key being used for a write.
+**Cause.** One of three. **A key made for the other environment**: a key made
+on kalshi.com works on the production host only, and a key made on
+demo.kalshi.co works on the demo host only. The exchange answers such a key with
+`401 authentication_error`. **Clock skew**: the timestamp is inside the signed
+text (`timestamp + METHOD + path`), so a system clock more than a few seconds
+off the exchange produces a signature the exchange computes differently. **A
+read-only key** being used for a write.
 
-**Fix.** Enable NTP. Rung 7 of `scripts/smoke.jl` exists for this: it compares
-the system clock against the exchange's `Date` header and fails with the measured
-skew if it exceeds 10 seconds.
+**Fix.** Rung 13 of `scripts/smoke.jl` reads the balance of the account, which
+is the first request the exchange refuses for a wrong key, and names the host
+the client points at. For the clock, enable NTP: rung 7 compares the system
+clock against the exchange's `Date` header and fails with the measured skew if
+it exceeds 10 seconds.
+
+Rungs 8 to 12 read public data, which the exchange serves whichever key signs
+the request, so twelve passing rungs say nothing about the key (§5.12).
 
 **Design consequence.** Because the timestamp is signed, auth headers must be
 rebuilt for **every** request and for every retry. `_http_call!` re-signs on each
@@ -161,6 +169,10 @@ function rung(body::Function, number::Int, name::String)
 All other `do`-block call sites were then audited (`mktempdir`, `ws_open`, two
 `open` calls) and were correct, since those are stdlib functions whose
 signatures already expect the function first.
+
+The scripts no longer use a `do` block for a rung. Each rung is a named function,
+e.g. `check_openssl()`, and `run_rung(number, name, check)` takes the function as
+its last argument (§5.12).
 
 ### 3.2 Soft-scope warning on an assignment inside a loop
 
@@ -212,6 +224,14 @@ repo that passes an integer count will fail the same way. The alternative,
 declaring the keyword `::Real` and converting in the constructor, was not taken:
 `count` is a `Float64` field and the loud failure is preferable to quietly
 accepting a type the field does not hold.
+
+**Since the build refactor (§5.13).** The order models have no keyword
+constructor any more, so an order built with `count = 1` no longer raises this
+`TypeError`. The decision is the same: the `build` method refuses a whole number
+for `count` or `price` with an `ArgumentError` that names the key and says to
+write `1.0`. The two `amend` methods still take `price` and `count` as typed
+keywords, so `amend(client, order; price = 0.42, count = 1)` still raises the
+`TypeError`.
 
 ---
 
@@ -738,8 +758,10 @@ They were on the open-work list unwritten, which meant "record for a day" was a
 build task, not a run task.
 
 **Storage decision, made and worth not relitigating.** Messages are written
-**verbatim** as newline-delimited JSON, one hourly file, gzipped on rotation.
-Nothing is parsed into columns. Arrow versus Parquet was the blocking question
+as newline-delimited JSON, one hourly file, gzipped on rotation. The message
+body is kept whole and nothing is parsed into columns. The line is the parsed
+message written out again, so its key order and spacing are ours and not the
+exchange's. Arrow versus Parquet was the blocking question
 and it is the wrong one to block on: past order books are unrecoverable, so
 every day spent settling a schema is a day permanently lost, while converting
 raw JSONL to Arrow afterwards is an ordinary local transform. Raw capture is the
@@ -769,7 +791,7 @@ is what `update_interval_ms = 100` is for.
 
 - The **event log is flushed on every write and the data log is not.** A crash takes its last buffered messages, which is an accepted loss bounded by the heartbeat interval. The one line that must survive is the event explaining why it died.
 - The **heartbeat is written to a temporary name and moved into place.** A move within a directory is atomic, so the watchdog reads either the old beat or the new one, never a half-written file that looks like a dead recorder.
-- **`kill -INT`, never `kill -9`.** An interrupt closes and compresses the open hour; a hard kill loses the final gzip block.
+- **`kill` or `kill -INT`, never `kill -9`.** A plain kill or an interrupt closes the open hour and hands it to `gzip`. A `kill -9` loses the lines written since the last heartbeat and leaves the open hour as an uncompressed `.jsonl` file, which the next run in the same hour appends to. How the clean shutdown works, and the two ways it did not, are in §5.12.
 
 **The watchdog distinguishes finished from dead**, which took a second pass.
 Its first version reported a cleanly stopped recorder as `UNHEALTHY` with two
@@ -792,6 +814,246 @@ Also from those pages, and worth knowing before building the book:
 - **A repeated `subscribe` does not resynchronise.** It is applied to the existing `sid` and returns no `subscribed` and no snapshot. The two documented recoveries are `get_snapshot`, or `unsubscribe` → wait for `unsubscribed` → `subscribe`.
 - "Always replace your local book with a received snapshot before applying subsequent deltas for that market."
 - A snapshot includes every change with a `clock` at or below its own; deltas after it on that connection have higher clocks. Under conflation (`update_interval_ms` of 100 or 1000) `clock` can decrease, so gap logic stays `seq`-based.
+
+### 5.12 The review of 2026-12-11: what the demo exchange and a local server turned up
+
+Every source file was read, and each claim was checked against the demo exchange
+(read-only) or against a server on this machine. Each bug in this section has a
+test in `test/runtests.jl` that failed before the fix. The tests that run the
+stream and `api(...)` against a local server are new, and they are the reason
+several of these bugs were found at all: the earlier tests called the helpers
+one at a time and never ran the connection loop.
+
+**Handlers that returned nothing, and looked healthy.**
+
+- **The order book handler returned no rows for every market.** The REST response is now `{"orderbook_fp": {"yes_dollars": [...], "no_dollars": [...]}}`, and the handler looked under `orderbook` only. Rung 10 of the smoke test accepted the empty table as "normal for a quiet market", which is §6 rule 10 again. The `_orderbook_ladder` function now tries each spelling the exchange has used, and rung 10 fails when a market that quotes a bid returns no levels.
+- **The batch and event candlestick handlers returned no rows, and the single-market handler left `ticker` missing.** The three endpoints wrap their candlesticks three different ways. The `_candlestick_groups` function reads all three.
+- **The balance handler had an `available_balance` column the exchange does not send.** The columns are now `balance` and `portfolio_value`.
+- **Timestamps lost their milliseconds, and a timestamp that did not parse threw.** The exchange sends microseconds, e.g. `2026-12-11T12:52:29.618388Z`. The `_as_datetime` function now keeps the milliseconds, moves an offset to UTC, and returns `missing` for text that is not a timestamp.
+
+**The recorder could destroy data.**
+
+- **A recorder stopped and started again inside one hour replaced the archive of the first run.** Both runs wrote `<label>-<hour>.jsonl`, and `gzip -f` compressed the second file over the first archive. The `gzip` command now runs without `-f`, and a run that finds an archive for its hour writes `<label>-<hour>-part2.jsonl`.
+- **An interrupt (`Ctrl-C`) did not close the recording.** Julia ends a script on an interrupt without running any `catch` block, so the `catch` for `InterruptException` in `record!` only ever ran in the REPL. Two fixes were tried and failed, and both are worth knowing:
+  1. A call to `Base.exit_on_sigint(false)` turns the interrupt into an exception, but Julia throws that exception into **whichever task is running**. When it landed inside HTTP.jl, the stream hung and the recorder ran on, deaf.
+  2. An `atexit` function that called `stop!(recorder)` deadlocked. Julia runs an `atexit` function on top of the task the signal interrupted, so waiting for the task of the stream never ended, and the wait let the record loop wake into a half-closed recorder.
+
+  What works: an `atexit` function that **only closes files and waits for nothing** (`_stop_at_exit!`). The same function runs on a plain `kill`, which the old code did not handle at all. A hangup signal still ends Julia with no shutdown, hence `nohup`.
+- **An empty snapshot was logged as `market_settled`.** An empty snapshot also arrives for a market nobody has an order in. The event is now `empty_snapshot`, and its note says how to tell the two causes apart.
+- **A recorder whose key was refused kept running.** The process stayed alive, the heartbeat stayed fresh, and nothing was recorded. The `record!` function now writes `stream_failed`, closes the files, and throws. The watchdog reported such a run as `HEALTHY`, because the run did write `stopped`; it now reads the events of the last run for a failure.
+
+**The stream.**
+
+- **A refused key reconnected forever.** HTTP.jl does not hand back the error that ended a connection. It wraps the error in an `HTTP.Exceptions.RequestError`, so `isa(exception, KalshiError)` was never true, and the status of a refused handshake is on `exception.request.response`, not on the error. The `_root_cause` and `_handshake_status` functions read both. A `401` or `403` at the handshake, an authentication error message, and a key that cannot sign now stop the stream, and the reason is in `stream.failure`.
+- **A connection the exchange closed normally was reopened at once, 294 times in 4 seconds.** HTTP.jl reports a normal close by returning, with no error, and the wait before a reconnect sat in the `catch` block. The wait now follows every ended connection, and goes back to one second only after a connection has delivered a message.
+- **A call to `stop!` waited out the reconnect delay**, up to 30 seconds. The delay is now made of sleeps of a tenth of a second.
+- **A live `subscribe!` with a new channel and a new market subscribed only that channel on that market.** The `_subscription_plan` function sends the new channels on every market and the existing channels on the new markets.
+
+**Trading.** None of this was sent to an exchange: no order was placed during the review.
+
+- **A legacy order record for a sell was read as a buy.** The `_order_from` function copied the deprecated `side` and ignored `action`, so `amend` on such an order would have turned the sell into a buy. The `_legacy_outcome_side` function reads both.
+- **An order edited after it was built was sent unchecked.** The order models are mutable. A NO order edited to `price = 42.0` went out as `-41.0000`. The `_order_payload` function now runs the checks of the constructor again.
+- **A price of `1.0e-11` passed the check and was sent as `0.0000`**, and a count of `1.0e-9` as `0.00`.
+
+**Requests.**
+
+- **A cursor the exchange repeats would page forever.** The `api(...)` function now throws when a cursor comes back a second time.
+- **A redirect was followed with the signature in its headers.** The request now passes `redirect = false`.
+- **Merged `Dict` pages kept the cursor of a page already read**, and a handler that returned anything but a table, a `Dict`, or a `Vector` failed with a `MethodError` after every page had been downloaded.
+
+**The smoke test passed 12 of 12 with a key the exchange refuses.** Every rung read public data. Rung 13 reads the balance (§2.4).
+
+**A second pass over the fixes themselves** found these, each with a test:
+
+- **The exit function left the last heartbeat saying `running = true`**, so after a plain `kill` the watchdog would in time report a recorder that died. The exit function now writes the heartbeat first.
+- **A call to `stop!(stream)` never returned when the server accepted the connection and then said nothing.** The task of the stream sits inside the connection attempt, where nothing can end it. The `stop!` function now waits five seconds at most, and `start!` refuses to run a second loop until the old task has ended. The same refusal covers `stop!` then `start!` from inside a callback, which without it made 129 connections in 2.5 seconds.
+- **A call to `stop!(recorder)` from another task made `record!` throw** "the stream stopped without reporting an error". The record loop now checks `recorder.running` when it wakes.
+- **A run killed in the middle of a write left a line with no end, and the next run in that hour joined its first line onto the torn one.** The `_open_hour!` function now starts on a new line.
+- **A repeated cursor on the last page that `max_pages` allows was handed back as the place to resume from**, and the cursor a download resumed from was not counted as followed.
+- **An interrupt while `openssl` signed was reported as a bad key.**
+- **Rung 10 of `scripts/stream_check.jl` compared missing messages with gap callbacks.** One jump that skips two messages is one callback, so the rung now counts jumps.
+
+**Verified after the fixes.** The offline suite passes, 949 assertions. On the demo exchange: `scripts/smoke.jl` passes 13 of 13 and reads a live price level; the order book and all three candlestick handlers return rows with the ticker filled; `scripts/stream_check.jl` passes 13 of 13 with a 40-second watch, including an induced gap and a dropped connection that healed in 1.8 seconds.
+
+**Not fixed.** A live `subscribe!` that the exchange rejects leaves the new ticker in `stream.market_tickers`, so a second `subscribe!` with the same ticker sends nothing until the next reconnect. The `_assert_count` check rejects a count above roughly 100 million contracts that has hundredths, because the check multiplies by 100 in `Float64`.
+
+**Not verified.** The `scripts/capture_fixtures.jl` script was edited and parses, and was not run. The code of the authentication error message on the websocket, `9`, is our reading of Kalshi's table and has not been seen on a live connection.
+
+### 5.13 The build refactor of 2026-12-11: every model is made with `build(...)`
+
+**What changed.** Every endpoint model and both order models had a keyword
+constructor that checked the required fields. Each model now has an empty
+constructor only, and is made with `build(model, data::NamedTuple)`, the pattern
+of the CHEME 5800 course code. A call such as
+`MyKalshiGetMarketEndpointModel(; ticker = "M1")` is now
+`build(MyKalshiGetMarketEndpointModel, (ticker = "M1",))`. This breaks every
+notebook and script outside the repository that makes a model the old way: the
+old call fails with a `MethodError`.
+
+**Where the code is.** The `src/Types.jl` file holds the types. The
+`src/Factory.jl` file holds, for each endpoint, one `_assert_endpoint` method,
+one `build` method, and one `url` method.
+
+- The `build` method refuses a key the model does not have, copies the data into the fields, and calls the `_assert_endpoint` method.
+- The `_assert_endpoint` method holds every check on the values. To change a range or a list of allowed values, change it in the `_assert_endpoint` method of that endpoint and in the Fields list of the docstring of the type.
+- The `url` method calls the `_assert_endpoint` method again, because the models are mutable and a field can be changed after the model was built. A model made with the empty constructor and never filled in is refused there too.
+- The two `_assert_order` methods do the same job for the order models. The `build` method calls them, and so does `_order_payload` before an order is sent.
+
+**Where the limits come from.** The ranges and the lists of allowed values were
+taken from Kalshi's OpenAPI document, `https://docs.kalshi.com/openapi.yaml`,
+version 3.40.0, read on 2026-12-11. All 43 endpoint models were compared with
+that document field by field. One field was missing: `sort_by` on
+`GET /portfolio/positions`, which is now a field of
+`MyKalshiGetPositionsEndpointModel`.
+
+**Why the checks are made here and not left to the exchange.** The demo exchange
+was sent bad values, read-only, before the checks were written:
+
+| value sent | what the demo exchange did |
+| --- | --- |
+| `limit = 5000`, `depth = 500`, `period_interval = 7` | `400`, with a message that names the field |
+| `status = "opne"`, `settlement_status = "x"`, `start_ts` later than `end_ts` | `400 bad request`, with no field named |
+| `mve_filter = "none"` | ignored the filter and returned rows |
+| `limit = 0` | returned 100 rows |
+| `min_close_ts` later than `max_close_ts`, `subaccount = -2` | returned no rows and no error |
+
+The last three rows of the table are the dangerous ones: the request succeeds,
+and the rows that come back are not the rows that were asked for.
+
+**Decisions a maintainer will meet.**
+
+- **A key the model does not have is refused.** A `NamedTuple` takes any key, so `(limt = 5,)` would otherwise build a model with no limit.
+- **A `NamedTuple` with one key needs a comma**: `(ticker = "M1",)`. Julia reads `(ticker = "M1")` as the text `"M1"`. The `build` method for data that is not a `NamedTuple` throws an `ArgumentError` that says this.
+- **A whole number is refused for a `Float64` field** (§3.4). A whole number is taken for an `Int64` field, and `true` is refused for every number.
+- **A ticker or an order id that goes into the path is checked and escaped.** Before the refactor, a ticker of `A/B?x=1` or `../portfolio/balance` changed the path of the URL, and a blank ticker built `/markets/`.
+- **A request body is checked for the keys the exchange requires.** The trading verbs build these bodies, so this check matters only for a body written by hand.
+
+**A recorder sent Ctrl-C in its first seconds can hang.** This was found while
+the refactor was tested, and it is not caused by the refactor. The test "Ctrl-C
+and kill close the recording cleanly" failed once in a full run of the suite.
+Run on its own 16 times, with the signal sent at the first heartbeat, the
+recorder process did not exit 3 times. Stack samples of the stuck processes
+(the macOS `sample` tool) show two causes, both inside Julia 1.12.7 on macOS:
+
+- The signal arrived while the process was compiling a method. Julia runs the `atexit` functions on the thread that the signal interrupted, the exit function of the recorder needed a method compiled, and the compile waited for the compile that the signal had interrupted.
+- The signal arrived while the process was looking up the stack trace of a failed connection. Julia prints a stack trace when a signal ends the process, and that second lookup waited for a lock that the interrupted lookup held.
+
+Both need the signal to land while Julia is compiling or reading debug
+information. A recorder does that in its first seconds, and after that only
+when it runs a piece of code for the first time, e.g. at the first reconnect or
+the first change of hour. The test now sends the signal after the second failed
+connection, when the process has settled: 30 of 30 trials exited. The package
+cannot fix the wait, because it is inside the
+Julia runtime. A recorder that does not exit after Ctrl-C has to be ended with
+`kill -9 <pid>`. Its last heartbeat then says `running = true`, so the watchdog
+reports the recorder as one that died, and the data file of the open hour is
+left uncompressed and complete up to the last flush.
+
+**Verified after the refactor.** The offline suite passes, 1160 assertions, run
+directly and through `Pkg.test()`. The `scripts/compile_check.jl` script passes
+all seven layers. On the demo exchange, `scripts/smoke.jl` passes 13 of 13. The
+documentation builds, and each `build` method is listed beside its model on the
+pages under Endpoints.
+
+**Not verified.** Rungs 1 to 8 of `scripts/stream_check.jl` pass on the demo
+exchange: the socket connects, authenticates, subscribes, and delivers an order
+book snapshot. Rung 9 failed three times, with watches of 30, 120, and 300
+seconds, because no delta arrived on the market that rung 6 chose
+(`KXSCOTTISHPREM1HTOTAL-26DEC12DUUMIR-1`, volume 31), so rungs 10 to 13 did not
+run. The stream code did not change in the refactor, and the same script passed
+13 of 13 earlier the same day (§5.12). The `scripts/capture_fixtures.jl` script
+was converted to `build(...)` and parses, and was not run.
+
+**Not done.** At the time of this refactor the package covered 43 of the 147
+operations in the OpenAPI document. §5.14 added the other 104. The order models
+cannot set `cancel_order_on_pause` or `exchange_index`, and `amend` cannot set
+`client_order_id`, `updated_client_order_id`, or `expiration_time`.
+
+### 5.14 Full coverage of 2026-12-11: a model for each of the 147 operations
+
+**What changed.** The package had a model for 43 of the 147 operations in
+Kalshi's OpenAPI document, `https://docs.kalshi.com/openapi.yaml`, version
+3.40.0. The package now has a model for each of the 147 operations. The 104 new
+models cover order groups, take-profit and stop-loss brackets, subaccounts and
+transfers, requests for quotes (RFQs), RFQ batches, block trades, API keys and
+the API usage tier, milestones and live data, structured targets, multivariate
+event collections, the weather, concert, and flight markets, incentive
+programs, and the endpoints of a futures commission merchant (FCM).
+
+**Where the code is.** Each new endpoint has the same four pieces as the first
+43: a type in `src/Types.jl`, and an `_assert_endpoint` method, a `build`
+method, and a `url` method in `src/Factory.jl`. Five things are new:
+
+- Five abstract types: `AbstractKalshiLiveDataEndpointModel`, which is under `AbstractKalshiMarketDataEndpointModel`, and `AbstractKalshiCommunicationsEndpointModel`, `AbstractKalshiMarketCreationEndpointModel`, `AbstractKalshiAccountEndpointModel`, and `AbstractKalshiFCMEndpointModel`, which are under `AbstractKalshiEndpointModel`.
+- A new model that sends a JSON body holds each key of the body as a typed field, so the `build` method checks each key. The `_request_body` method of the model, beside its `url` method in `src/Factory.jl`, builds the body from the fields. The order endpoints still hold the whole body in a `payload` field, and so does `MyKalshiCreateOrderWithExitTriggerEndpointModel`, which `submit(client, order; exit_trigger = ...)` builds.
+- The `_http_method` methods in `src/Network.jl` list the 52 models that write, and the `_is_paginated` methods list the 30 models that return pages.
+- The `test/operations.jl` file holds one row for each operation: the HTTP method, the path, the model, and a value for each required key. The test suite checks the method and the URL of every model against its row, and `scripts/compile_check.jl` builds every row.
+- The documentation has seven new pages under Endpoints, and new rows on the Exchange, Events and series, Portfolio, and Order endpoints pages.
+
+**Which endpoints write.** Until this change, the seven order endpoints were the
+only endpoints that wrote. Now 52 endpoints write: they place and cancel orders,
+accept quotes and block trades, move money between subaccounts and exchange
+instances, create and delete API keys, and create markets. Every model under
+`AbstractKalshiMarketDataEndpointModel` still reads, and the test "the write
+endpoints are the 52 that the document lists, and none is market data" holds
+that rule.
+
+**What the exchange does that the code had to handle.**
+
+- A list in the query string is a repeated key, `ids=a&ids=b`. The `_query_string` function repeats the key for a field that holds a list.
+- Two models from before this change sent a list as one comma separated text, and the exchange read the text as one value. On the demo exchange, `GET /markets/orderbooks?tickers=A,B` returned one order book, and `tickers=A&tickers=B` returned two. The `forecast_percentile_history` endpoint answered `percentiles=2500,5000,7500` with a `400`, "Invalid format for parameter percentiles". The `tickers` field of `MyKalshiGetMarketOrderbooksEndpointModel` is now a `Vector{String}`, and the `percentiles` field of `MyKalshiGetEventForecastPercentilesHistoryEndpointModel` is now a `Vector{Int64}` of values from `0` to `9999`. Code that passed text to either field now gets an `ArgumentError`. The other comma separated fields, such as `tickers` on `GET /markets`, are text in Kalshi's document and are unchanged.
+- The `GET /incentive_programs` endpoint returns its cursor under `next_cursor`, and every other paginated endpoint returns it under `cursor`. The `_next_cursor` function reads `cursor` first, and then `next_cursor`.
+- Several write endpoints answer `204` with no body. The `process_generic_response_dataframe` handler returns an empty `DataFrame` for an empty body.
+- The `GET /communications/quotes` endpoint answers `403` unless the request sets `user_filter = "self"` or `rfq_user_filter = "self"`.
+- The six read endpoints under `/fcm`, and `GET /portfolio/summary/total_resting_order_value`, answer `403`, `permission_denied`, for an account that is not an FCM member.
+
+**How the 104 models were written.** A script read the OpenAPI document and a
+hand-written table of descriptions, and wrote the types, the methods, the
+documentation pages, and `test/operations.jl`. The script is not in the
+repository: the files in `src/` are the source, and they are edited by hand
+from here on. To add an operation that Kalshi adds later: add the type to
+`src/Types.jl`; add the `_assert_endpoint`, `build`, and `url` methods to
+`src/Factory.jl`, and a `_request_body` method when the operation sends a body;
+add an `_http_method` line to `src/Network.jl` when the operation writes, and an
+`_is_paginated` line when the operation returns a cursor; export the type from
+`src/KalshiSDK.jl`; add a row and the three `@docs` entries to the page under
+`docs/src/endpoints/`; and add a row to `test/operations.jl`. The test "the
+table of operations holds every model once" fails until the row is there.
+
+**Verified.** The offline suite passes, 2762 assertions, run directly and
+through `Pkg.test()`. The `scripts/compile_check.jl` script passes all seven
+layers and builds all 147 models. The fields of the 147 models were compared
+with the OpenAPI document: 457 parameters and body keys, each with its type and
+whether it is required, and no difference. The example in the docstring of every
+`build` method and every `url` method runs. The documentation builds.
+
+On the demo exchange, read-only: 44 of the 59 new read endpoints answered `200`.
+Of the other 15, seven answered `403` because the account is not an FCM member,
+seven answered `404` because the demo account has nothing for the endpoint to
+return (no order group, no transfer, no bracket on a position, no quote for
+either of the two endpoints that return one quote, no best quote on the RFQ
+batch that was tried, and no live data for the event that was tried), and `GET /flight_disruption_markets/flights` answered `503`. The
+`api` function followed `next_cursor` through three pages of incentive programs
+and returned 30 distinct programs. `MyKalshiGetMarketOrderbooksEndpointModel`
+returned three order books for three tickers.
+
+**Not verified.** None of the 45 new write endpoints was sent to an exchange,
+because each of them moves money, commits to a trade, creates or deletes a key,
+or creates a market. Their HTTP method, path, and body were checked against the
+OpenAPI document, and five of them were sent to a server on this machine in the
+test suite, one of them through the `exit_trigger` keyword of `submit`. The
+demo exchange answered the repeated `percentiles` key with a different `400`,
+`bad_request`, on each of 40 events, and no request for forecast percentiles
+answered `200`. The repeated key follows the OpenAPI document and is not
+confirmed by a response.
+
+**Not done.** Three of the new endpoints have a handler of their own
+(`GET /fcm/orders`, `GET /fcm/fills`, and `GET /fcm/positions` reuse the
+handlers for orders, fills, and positions). The other 101 use
+`process_generic_response_dataframe`. `MyKalshiGetConcertsEndpointModel` reads
+one page for each call, because the endpoint pages by page number and has no
+cursor. The documentation build warns that the Portfolio, Order endpoints, and
+Requests for quotes pages are over 100 KiB.
 
 ---
 
@@ -830,6 +1092,14 @@ Also from those pages, and worth knowing before building the book:
     6,600 messages had looked like evidence the recovery worked, when it was
     only evidence that recovery had never been needed. Any recovery path worth
     having is worth triggering deliberately.
+12. **Test the loop, not only its helpers.** Most of §5.12 was invisible to
+    tests that called `_dispatch_message!` or `_open_hour!` one at a time. A
+    server on this machine (`HTTP.serve!`, `HTTP.WebSockets.listen!`) costs a
+    few lines and runs the real connection loop, the real pagination loop, and
+    the real shutdown.
+13. **An empty table is a result to explain, not a pass.** The order book
+    handler returned no rows for months, and the smoke test called that normal.
+    When a check can pass on nothing, give it a case where nothing is wrong.
 
 ---
 
@@ -847,6 +1117,10 @@ Also from those pages, and worth knowing before building the book:
   updating layer 6 for V2. The instruction to *keep* a guard that does not
   exist is the reason nobody has written one. Fix the note or write the guard,
   and prefer writing the guard.
+- **[open] The 45 write endpoints added in §5.14 have never been sent to an
+  exchange.** They are checked against Kalshi's OpenAPI document and against a
+  local server only. The check that settles each one is a request on the demo
+  exchange, which has not been made because each request changes the account.
 - **[open] `scripts/capture_fixtures.jl` finds illiquid markets.** Market
   discovery returned `KXMVECROSSCATEGORY-...`, a provisional parlay with an
   empty order book, which makes for useless fixtures.
@@ -863,8 +1137,12 @@ Also from those pages, and worth knowing before building the book:
   None of that proves the exchange agrees. The check that settles it: submit a
   1-contract `buy`/`no` limit at a price that cannot fill, and confirm the
   returned `Order` has `book_side == "ask"` and the YES price the §4.4 table
-  predicts. Do this on demo first, and note that `conf/Configuration.toml` is
-  production by default.
+  predicts. Do this on demo first, and check `base_url` in
+  `conf/Configuration.toml` before you do: the template names the demo host.
+  The same order would settle two more things §5.12 left open: what a sell
+  comes back as, and what the batch create response wraps each order in.
+  `_orders_handler` reads each entry of a batch response as an order record,
+  and that shape has not been seen.
 - **[open] The repository is not under git** (§5.7). No diff, no undo, no
   blame. It also blocks the real Documenter build (§5.6).
 - **CLOSED: the gap-recovery path.** Forced deliberately and now verified live
@@ -879,9 +1157,10 @@ Also from those pages, and worth knowing before building the book:
   turned up §5.10, a credential leak into the log on every disconnect, now
   fixed. Guarded by rung 12 of `scripts/stream_check.jl`.
 
-  Still unexercised is a **reconnect storm** — a flapping connection, or the
-  exchange refusing the reconnect — where the exponential backoff and its 30 s
-  ceiling are the behaviour under test rather than the single happy reconnect.
+  A **reconnect storm** is now exercised offline, against a server on this
+  machine (§5.12): a connection that is closed as soon as it opens is retried
+  after one second, then two, and a refused key stops the stream. The 30 s
+  ceiling itself has not been waited out in a test.
 - **[open] Fixture capture has never been run to completion**, so the list of
   all-`missing` columns it would warn about is unknown. That list is the fastest
   way to find remaining instances of §4.1.

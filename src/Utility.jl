@@ -145,6 +145,40 @@ end
 # order. The type of the first page selects the method ---
 
 """
+    _root_cause(exception) -> Any
+
+The error that was thrown first, found by looking inside the wrappers of
+HTTP.jl.
+
+HTTP.jl does not hand back the error that ended a request. It wraps the error
+in an `HTTP.Exceptions.RequestError`, or in a `ConnectError`, and keeps the
+original in a field named `error`. An interrupt, or a [`KalshiError`](@ref)
+thrown inside a websocket callback, arrives wrapped this way, so a test of the
+type of the outer error never finds either one.
+"""
+function _root_cause(exception)
+
+    cause = exception;
+    while (hasproperty(cause, :error) == true && isa(cause.error, Exception) == true)
+        cause = cause.error;
+    end
+
+    return cause;
+end
+
+"""
+    _is_mergeable(page) -> Bool
+
+Whether the handler result of one page is of a type that
+[`_merge_pages`](@ref) has a method for: a `DataFrame`, a `Dict`, or a `Vector`.
+[`api`](@ref) asks before it downloads a second page.
+"""
+function _is_mergeable(page)::Bool
+
+    return isa(page, DataFrame) == true || isa(page, Dict) == true || isa(page, Vector) == true;
+end
+
+"""
     _merge_pages(first_page::DataFrame, pages::Vector{Any}) -> DataFrame
 
 Stack the tables of every page in one `vcat`, taking the union of the columns so
@@ -164,8 +198,9 @@ end
     _merge_pages(first_page::Dict, pages::Vector{Any}) -> Dict
 
 Merge the dictionaries of every page. A key whose value is a vector has the
-vectors appended in page order; any other key is overwritten by the later page,
-which is what you want for a count or a cursor.
+vectors appended in page order; any other key is overwritten by the later page.
+[`api`](@ref) sets the `cursor` key of the merged result afterwards, because the
+last page of a download often carries no cursor to overwrite the earlier one.
 """
 function _merge_pages(first_page::Dict, pages::Vector{Any})::Dict
 
@@ -262,8 +297,13 @@ function _as_float(value)::Union{Missing,Float64}
     end
 
     if (isa(value, String) == true)
+        # tryparse returns nothing for text that is not a number -
         parsed = tryparse(Float64, value);
-        return isnothing(parsed) == true ? missing : parsed;
+        if (isnothing(parsed) == true)
+            return missing;
+        end
+
+        return parsed;
     end
 
     return missing;
@@ -302,8 +342,20 @@ end
 """
     _as_datetime(value) -> Union{Missing,DateTime}
 
-Convert an RFC 3339 timestamp, e.g. `"2026-01-02T15:04:05Z"`, to a `DateTime`.
-Kalshi writes these in UTC. A value that does not parse becomes `missing`.
+Convert an RFC 3339 timestamp, e.g. `"2026-01-02T15:04:05.618388Z"`, to a
+`DateTime` in UTC.
+
+Three things about the conversion are worth knowing:
+
+- **The fraction of a second is kept to the millisecond.** The exchange writes microseconds, and a `DateTime` holds milliseconds, so `.618388` becomes 618 milliseconds. The digits after the third are dropped, not rounded, so a timestamp never moves forward in time.
+- **A zone offset is applied.** The timestamp `15:04:05+02:00` is `13:04:05` in UTC. The exchange writes `Z`, which is UTC already.
+- **A value that does not parse becomes `missing`.** One unreadable timestamp costs one cell of a table, not the page that held it.
+
+### Arguments
+- `value`: the value read from a response: a `String`, or `missing`.
+
+### Returns
+- `Union{Missing,DateTime}`: the moment in UTC, or `missing` when `value` is `missing`, empty, or not a timestamp.
 """
 function _as_datetime(value)::Union{Missing,DateTime}
 
@@ -312,10 +364,53 @@ function _as_datetime(value)::Union{Missing,DateTime}
         return missing;
     end
 
-    # drop the zone marker and any fractional seconds, then read the timestamp -
-    trimmed = replace(text, r"(\.\d+)?(Z|[+-]\d{2}:?\d{2})$" => "");
+    # split the text into the clock reading, the fraction of a second, and the
+    # zone. The fraction and the zone are both optional -
+    pattern = r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$";
+    pieces = match(pattern, text);
 
-    return tryparse(DateTime, trimmed);
+    # not that shape? Then let Dates try the text as it stands, which is how a
+    # bare date such as "2026-01-02" is read -
+    if (isnothing(pieces) == true)
+
+        moment = tryparse(DateTime, text);
+        if (isnothing(moment) == true)
+            return missing;
+        end
+
+        return moment;
+    end
+
+    clock_text = pieces.captures[1];
+    fraction_digits = pieces.captures[2];
+    zone_text = pieces.captures[3];
+
+    moment = tryparse(DateTime, clock_text);
+    if (isnothing(moment) == true)
+        return missing;
+    end
+
+    # the first three digits of the fraction are the milliseconds. We read the
+    # digits as text, not as a float, so ".999" is 999 and never 998 -
+    if (isnothing(fraction_digits) == false)
+        millisecond_digits = rpad(first(fraction_digits, 3), 3, '0');
+        moment = moment + Millisecond(parse(Int64, millisecond_digits));
+    end
+
+    # an offset such as "+02:00" says the clock reading is two hours ahead of
+    # UTC, so we subtract the offset to get UTC. "Z" is UTC and needs nothing -
+    if (isnothing(zone_text) == false && zone_text != "Z")
+
+        offset_digits = replace(zone_text[2:end], ":" => "");
+        offset_minutes = parse(Int64, offset_digits[1:2]) * 60 + parse(Int64, offset_digits[3:4]);
+        if (zone_text[1] == '-')
+            offset_minutes = -offset_minutes;
+        end
+
+        moment = moment - Minute(offset_minutes);
+    end
+
+    return moment;
 end
 
 """
@@ -490,7 +585,7 @@ client = load_client("conf/Configuration.toml"; section = "demo")
 using KalshiSDK
 
 client = load_client();
-status = api(client, MyKalshiGetExchangeStatusEndpointModel());
+status = api(client, build(MyKalshiGetExchangeStatusEndpointModel));
 ```
 """
 function load_client(path::AbstractString = joinpath("conf", "Configuration.toml");

@@ -8,14 +8,18 @@
 #   nohup julia --project=. scripts/record.jl > recordings/stderr.log 2>&1 &
 #   echo $! > recordings/record.pid
 #
-# Redirecting stderr is not optional housekeeping. The library's own warnings
-# go there -- a dropped connection and its reconnect, an exchange error -- and
-# those are half the record of what happened overnight. The structured events
-# go to recordings/events.jsonl either way.
+# Redirecting stderr is not optional housekeeping. The warnings of the library
+# go there, e.g. an error message from the exchange, and so does the error that
+# ends a run. The structured events, which include every disconnect and
+# reconnect, go to recordings/events.jsonl either way.
 #
-# To stop it:   kill -INT $(cat recordings/record.pid)
-# An INT closes and compresses the open hour. A KILL does not: a gzip file
-# whose writer was killed outright loses its last block.
+# To stop it:   kill $(cat recordings/record.pid)
+# A plain kill, like Ctrl-C, closes the open hour and hands it to gzip. kill -9
+# does not: the lines written since the last heartbeat are lost, and the open
+# hour stays an uncompressed .jsonl file, which the next run appends to.
+#
+# The script ends with an error, and a non-zero exit code, when the exchange
+# refuses the key. Retrying the same key cannot work, so the recorder stops.
 #
 # Options, all through the environment:
 #   OUTPUT_DIR=recordings     where to write
@@ -39,9 +43,25 @@ const MARKETS = parse(Int, get(ENV, "MARKETS", "1"));
 const MIN_HOURS_TO_CLOSE = parse(Int, get(ENV, "MIN_HOURS_TO_CLOSE", "24"));
 const UPDATE_INTERVAL_MS = parse(Int, get(ENV, "UPDATE_INTERVAL_MS", "0"));
 const MIN_FREE_GB = parse(Float64, get(ENV, "MIN_FREE_GB", "5"));
-const DURATION_SECONDS = let text = get(ENV, "DURATION_SECONDS", "")
-    isempty(text) == true ? nothing : parse(Float64, text)
-end;
+
+"""
+    duration_from_environment() -> Union{Nothing,Float64}
+
+The number of seconds to record for, from the `DURATION_SECONDS` environment
+variable. `nothing`, which records until interrupted, when the variable is
+unset or empty.
+"""
+function duration_from_environment()::Union{Nothing,Float64}
+
+    text = get(ENV, "DURATION_SECONDS", "");
+    if (isempty(text) == true)
+        return nothing;
+    end
+
+    return parse(Float64, text);
+end
+
+const DURATION_SECONDS = duration_from_environment();
 
 """
     free_gigabytes(path::AbstractString) -> Float64
@@ -91,8 +111,8 @@ else
     # quote while their book is empty. /markets sorts newest first and the
     # newest thousands are all parlays, so without this the pick never reaches
     # a real market -
-    markets = api(client, MyKalshiGetMarketsEndpointModel(status = "open",
-        mve_filter = "exclude", limit = 1000); max_pages = 4);
+    markets = api(client, build(MyKalshiGetMarketsEndpointModel, (status = "open",
+        mve_filter = "exclude", limit = 1000)); max_pages = 4);
 
     candidates = dropmissing(markets, [:yes_bid, :yes_ask, :volume, :close_time]);
     candidates = candidates[(candidates.yes_bid .> 0.0) .& (candidates.yes_ask .> 0.0), :];
@@ -136,18 +156,29 @@ mkpath(OUTPUT_DIR);
 free = free_gigabytes(OUTPUT_DIR);
 
 # measured: ~21 messages/second on one liquid market at update_interval_ms = 0,
-# ~275 bytes each, so ~500 MB/day raw and ~50 MB/day once gzip has it
-estimated_raw_gb_per_day = 0.5 * length(tickers) * (UPDATE_INTERVAL_MS == 0 ? 1.0 : 0.2);
+# ~275 bytes each, so ~500 MB/day raw and ~50 MB/day once gzip has it. A
+# conflated stream is taken to send a fifth of that, which is an estimate and
+# was not measured
+interval_note = "(every change)";
+conflation_factor = 1.0;
+if (UPDATE_INTERVAL_MS != 0)
+    interval_note = "(conflated)";
+    conflation_factor = 0.2;
+end
+estimated_raw_gb_per_day = 0.5 * length(tickers) * conflation_factor;
+
+duration_note = "until interrupted";
+if (isnothing(DURATION_SECONDS) == false)
+    duration_note = "$(DURATION_SECONDS) s";
+end
 
 println();
 println("output   ", OUTPUT_DIR);
 println("free     ", round(free; digits = 1), " GB");
 println("estimate ", round(estimated_raw_gb_per_day; digits = 2), " GB/day raw, ",
     round(estimated_raw_gb_per_day / 10.0; digits = 2), " GB/day gzipped");
-println("interval ", UPDATE_INTERVAL_MS, " ms", UPDATE_INTERVAL_MS == 0 ?
-    " (every change)" : " (conflated)");
-println("duration ", isnothing(DURATION_SECONDS) ? "until interrupted" :
-    "$(DURATION_SECONDS) s");
+println("interval ", UPDATE_INTERVAL_MS, " ms ", interval_note);
+println("duration ", duration_note);
 
 if (free < MIN_FREE_GB)
     println();
@@ -159,11 +190,18 @@ if (free < MIN_FREE_GB)
 end
 
 # --- go ---------------------------------------------------------------------
+# the label is the prefix of every data file: the ticker when one market is
+# recorded, and "multi" when several share the files
+label = "multi";
+if (length(tickers) == 1)
+    label = tickers[1];
+end
+
 recorder = connect_recorder(client; market_tickers = tickers,
     channels = ["orderbook_delta", "trade"],
     update_interval_ms = UPDATE_INTERVAL_MS,
     output_dir = OUTPUT_DIR,
-    label = length(tickers) == 1 ? tickers[1] : "multi");
+    label = label);
 
 println();
 println("recording. events -> $(joinpath(OUTPUT_DIR, "events.jsonl"))");

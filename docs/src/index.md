@@ -14,7 +14,7 @@ opens the websocket feed.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/viv-xy/kalshi-sdk-v.git")
+Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
 ```
 
 Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs
@@ -38,15 +38,23 @@ using KalshiSDK
 client = load_client();
 
 # the order book of one market, as a table of price levels
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(
-    ticker = "KXBTCD-26DEC31-T100000", depth = 10));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (
+    ticker = "KXBTCD-26DEC31-T100000", depth = 10)));
 
-best_bid = maximum(book[book.side .== "yes", :price]);       # the best YES bid
-best_ask = 1.0 - maximum(book[book.side .== "no", :price]);  # the best YES ask
+yes_prices = book[book.side .== "yes", :price];
+no_prices  = book[book.side .== "no", :price];
+
+# a side with no resting orders has no best price, and maximum(...) of an
+# empty column throws, so check both sides first
+if (isempty(yes_prices) == false && isempty(no_prices) == false)
+    best_bid = maximum(yes_prices);          # the best YES bid
+    best_ask = 1.0 - maximum(no_prices);     # the best YES ask
+    spread   = best_ask - best_bid;
+end
 
 # the whole trade tape of that market: one call, every page
-tape = api(client, MyKalshiGetTradesEndpointModel(
-    ticker = "KXBTCD-26DEC31-T100000", limit = 1000));
+tape = api(client, build(MyKalshiGetTradesEndpointModel, (
+    ticker = "KXBTCD-26DEC31-T100000", limit = 1000)));
 ```
 
 ## On order books
@@ -68,7 +76,8 @@ cannot be fixed after the fact.
 - The **Endpoints** pages cover every endpoint: what each model does, its fields, its URL, whether it paginates, and which handler shapes its response.
 - The **Reference** pages cover the client, `url` and `api`, the handlers, the trading verbs, the stream, and the type hierarchy.
 
-This package is not affiliated with Kalshi Inc. or KalshiEX LLC. The write
-endpoints under `AbstractKalshiTradingEndpointModel` are the only calls in it
-that can spend money; everything else reads, and a read-only API key cannot
-drive any of them.
+This package is not affiliated with Kalshi Inc. or KalshiEX LLC. The package
+covers all 147 operations of the Kalshi trade API. The endpoints that write
+place and cancel orders, accept quotes, move money between subaccounts, and
+create or delete API keys. The Endpoints pages mark each of them with
+**writes**, and a read-only API key cannot drive any of them.

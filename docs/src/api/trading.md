@@ -3,32 +3,35 @@
 Five verbs place and manage orders. Each builds the write model its endpoint
 needs, sends it through [`api`](@ref), and returns an [`Order`](@ref).
 
-**These are the only functions in the package that can spend money.** Everything
-else reads. Two things make an accident much less likely, and both are worth
-doing before the first `submit`:
+**These verbs place orders, and an order spends money.** The other calls that
+change your account are [`api`](@ref) calls with a model that the pages under
+Endpoints mark with **writes**. Two things make an accident much less likely,
+and both are worth doing before the first `submit`:
 
 - Develop against the demo exchange. It takes the same requests and returns the same shapes, and nothing on it is real.
 - Use a read-only API key for anything that is not trading. A read-only key cannot drive any of these verbs, which is a stronger guarantee than any check in Julia.
 
 ## Placing an order
 
-An order model says what to trade; the verb sends it. Prices are in dollars, as
-everywhere in this package — a contract at 42 cents is `0.42`, and the
-constructor rejects a price outside the open interval from zero to one, which
+An order model says what to trade; the verb sends it. An order model is made
+with [`build`](@ref), like every model in this package. Prices are in dollars, as
+everywhere in this package — a contract at 42 cents is `0.42`, and the `build`
+method rejects a price outside the open interval from zero to one, which
 catches a price given in cents.
 
 ```julia
 client = load_client();
 
-order = submit(client, MyKalshiLimitOrderModel(ticker = "KXBTCD-26DEC31-T100000",
-    action = "buy", side = "yes", count = 1.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-T100000",
+    action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
 order.order_id
 order.status
 ```
 
 A count is a `Float64` because Kalshi supports fractional contracts down to
-`0.01`. Pass `1.0` rather than `1`.
+`0.01`. Pass `1.0` rather than `1`: the `build` method refuses a whole number
+for a count or a price, with a message that names the key.
 
 ## Everything is quoted from the YES side
 
@@ -54,11 +57,15 @@ An [`Order`](@ref) therefore comes back reporting both readings:
 - `outcome_side` is the contract the order is positioned for, `"yes"` or `"no"`.
 - `book_side` is where it sits on the YES book, `"bid"` or `"ask"`. These are the same bit: `bid` is `yes`, `ask` is `no`.
 - `yes_price` and `no_price` are both reported, and they sum to one.
-- `price` is **derived, not sent by the exchange.** It is `yes_price` or `no_price` picked by `outcome_side`, so that an order you placed as a NO order reports the NO price you actually named rather than its YES restatement.
+- `price` is **derived, not sent by the exchange.** It is the price of the `outcome_side` contract: `yes_price` when `outcome_side` is `"yes"`, and `no_price` when `outcome_side` is `"no"`. An order placed as buy NO at `0.58` reports `price = 0.58`.
+
+A sell comes back restated as the buy of the other contract. An order placed as
+sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
+`yes_price = 0.42`, and `price = 0.58`.
 
 ## There is no priceless market order
 
-`MyKalshiMarketOrderModel` takes a **required** price, which looks wrong and is
+The `MyKalshiMarketOrderModel` type takes a **required** price, which looks wrong and is
 not. The create-order request requires a `price` on every order it accepts, and
 the `type` field that distinguishes limit from market exists only on the
 response. An order with no price at all cannot be expressed against this API.
@@ -71,7 +78,9 @@ fill, and do not read it as an estimate.
 
 ```@docs
 MyKalshiLimitOrderModel
+build(::Type{MyKalshiLimitOrderModel}, ::NamedTuple)
 MyKalshiMarketOrderModel
+build(::Type{MyKalshiMarketOrderModel}, ::NamedTuple)
 Order
 KALSHI_TIME_IN_FORCE
 KALSHI_SELF_TRADE_PREVENTION
@@ -115,11 +124,11 @@ case — it says so in its name, which is the point.
 client = load_client();   # pointed at the demo exchange
 
 # a limit order well below the market, so it rests rather than filling
-order = submit(client, MyKalshiLimitOrderModel(ticker = ticker,
-    action = "buy", side = "yes", count = 10.0, price = 0.05));
+order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
+    action = "buy", side = "yes", count = 10.0, price = 0.05)));
 
 # what is resting right now
-resting = api(client, MyKalshiGetOrdersEndpointModel(status = "resting"));
+resting = api(client, build(MyKalshiGetOrdersEndpointModel, (status = "resting",)));
 
 # halve it, keeping our place in the queue
 order = decrease(client, order; reduce_by = 5.0);

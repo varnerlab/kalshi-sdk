@@ -29,19 +29,27 @@ All the models on this page are subtypes of [`AbstractKalshiHistoricalEndpointMo
 
 ```@docs
 MyKalshiGetHistoricalCutoffEndpointModel
+build(::Type{MyKalshiGetHistoricalCutoffEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetHistoricalCutoffEndpointModel)
 MyKalshiGetHistoricalMarketsEndpointModel
+build(::Type{MyKalshiGetHistoricalMarketsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetHistoricalMarketsEndpointModel)
 MyKalshiGetHistoricalMarketEndpointModel
+build(::Type{MyKalshiGetHistoricalMarketEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetHistoricalMarketEndpointModel)
 MyKalshiGetMarketCandlesticksHistoricalEndpointModel
+build(::Type{MyKalshiGetMarketCandlesticksHistoricalEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetMarketCandlesticksHistoricalEndpointModel)
 MyKalshiGetTradesHistoricalEndpointModel
+build(::Type{MyKalshiGetTradesHistoricalEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetTradesHistoricalEndpointModel)
 MyKalshiGetHistoricalOrdersEndpointModel
+build(::Type{MyKalshiGetHistoricalOrdersEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetHistoricalOrdersEndpointModel)
 MyKalshiGetFillsHistoricalEndpointModel
+build(::Type{MyKalshiGetFillsHistoricalEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetFillsHistoricalEndpointModel)
 MyKalshiGetHistoricalPositionsEndpointModel
+build(::Type{MyKalshiGetHistoricalPositionsEndpointModel}, ::NamedTuple)
 url(::KalshiClient, ::MyKalshiGetHistoricalPositionsEndpointModel)
 ```

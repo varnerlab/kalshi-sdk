@@ -1,6 +1,6 @@
 # Response handlers
 
-[`api`](@ref) hands the body of each page to a handler. `_default_handler` has
+[`api`](@ref) hands the body of each page to a handler. The `_default_handler` function has
 one method per endpoint type, so `api(client, model)` with no `handler` keyword
 already returns the table that fits the endpoint — the **Handler** column on
 each endpoint page says which one.
@@ -50,11 +50,18 @@ ladders into one long table with `side`, `price`, and `count`, so the top of
 book is:
 
 ```julia
-book = api(client, MyKalshiGetMarketOrderbookEndpointModel(ticker = ticker));
+book = api(client, build(MyKalshiGetMarketOrderbookEndpointModel, (ticker = ticker,)));
 
-best_bid = maximum(book[book.side .== "yes", :price]);
-best_ask = 1.0 - maximum(book[book.side .== "no", :price]);
-spread   = best_ask - best_bid;
+yes_prices = book[book.side .== "yes", :price];
+no_prices  = book[book.side .== "no", :price];
+
+# a side with no resting orders has no best price, and maximum(...) of an
+# empty column throws, so check both sides first
+if (isempty(yes_prices) == false && isempty(no_prices) == false)
+    best_bid = maximum(yes_prices);          # the best YES bid
+    best_ask = 1.0 - maximum(no_prices);     # the best YES ask
+    spread   = best_ask - best_bid;
+end
 ```
 
 ## Account data
