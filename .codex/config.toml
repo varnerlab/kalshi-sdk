@@ -1,0 +1,9 @@
+# The Kalshi server, for the Codex command-line tool. Codex reads this file when
+# you start it in the repository folder and trust the folder.
+[mcp_servers.kalshi]
+command = "julia"
+args = ["--startup-file=no", "--project=.", "kalshi-mcp/server.jl"]
+env_vars = ["KALSHI_CONFIGURATION", "KALSHI_SECTION"] # pass the path and the table of your credentials file, if you set them, to the server
+startup_timeout_sec = 120 # Julia loads its packages before the server answers
+tool_timeout_sec = 300 # a long download reads many pages
+default_tools_approval_mode = "prompt" # ask before each tool call

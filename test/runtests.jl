@@ -1568,6 +1568,21 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test one.ticker[1] == "M1"
     end
 
+    @testset "the markets table shows the exchange instance of each market" begin
+        # a market trades on one exchange instance, and an order on the market needs funds on that instance
+        table = process_markets_response_dataframe(MyKalshiGetMarketsEndpointModel,
+            """{"markets":[{"ticker":"M1","exchange_index":3},{"ticker":"M2","exchange_index":0},
+            {"ticker":"M3"}]}""");
+        @test names(table)[end] == "exchange_index"
+        @test table.exchange_index[1] == 3
+        @test table.exchange_index[2] == 0
+        @test ismissing(table.exchange_index[3]) == true   # a market that does not name its instance stays unknown
+
+        one = process_market_response_dataframe(MyKalshiGetMarketEndpointModel,
+            """{"market":{"ticker":"M1","exchange_index":2}}""");
+        @test one.exchange_index[1] == 2
+    end
+
     @testset "the events and series handlers type their columns" begin
         events = process_events_response_dataframe(MyKalshiGetEventsEndpointModel,
             """{"events":[{"event_ticker":"E1","series_ticker":"S1","title":"T",
@@ -1634,6 +1649,23 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test nrow(table) == 1
         @test table.total[1] == 3
         @test JSON.parse(table.tags[1]) == ["crypto", "rates", "sports"]
+    end
+
+    @testset "the generic handler returns no rows when the list of the response is empty" begin
+
+        # an account with no settlements: the list is empty, and so is the cursor
+        table = process_generic_response_dataframe(MyKalshiGetSettlementsEndpointModel,
+            """{"settlements":[],"cursor":""}""");
+        @test size(table) == (0, 0)
+        table = process_generic_response_dataframe(MyKalshiGetIntraExchangeInstanceTransfersEndpointModel,
+            """{"transfers":[],"next_cursor":null}""");
+        @test size(table) == (0, 0)
+
+        # a response that holds a value beside its empty list is still one record
+        table = process_generic_response_dataframe(MyKalshiGetExchangeScheduleEndpointModel,
+            """{"tags":[],"total":0}""");
+        @test nrow(table) == 1
+        @test table.total[1] == 0
     end
 
     @testset "the generic handler keeps every key" begin
@@ -2857,6 +2889,11 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
             @test count(==("stopped"), names) == 1
         end
     end
+
+    # ------------------------------------------------------------- the MCP server
+    # The tests of the server in kalshi-mcp/, which lets an AI assistant call the
+    # SDK. They run offline, against servers on this machine.
+    include("mcp.jl")
 
     # ------------------------------------------------------------- fixtures
     # Responses captured from the live exchange by scripts/capture_fixtures.jl.

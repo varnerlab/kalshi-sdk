@@ -20,3 +20,6 @@ conf/Configuration.toml
 # market data, so not committed, but deliberately outside /recordings/ so a
 # glob over a day's recording cannot pick them up.
 /samples/
+
+# the CSV files that the download_data tool of the Kalshi MCP server saves.
+/kalshi-mcp/downloads/
