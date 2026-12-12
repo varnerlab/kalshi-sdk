@@ -68,6 +68,52 @@ function _field_schema(kind::Type)::Dict{String,Any}
     return schema;
 end
 
+# The docstring of an endpoint model, as the text that the module of the model holds for it. From Julia 1.13 on,
+# the Docs.doc(...) function returns a docstring only when the REPL package is loaded, and the server does not
+# load that package, so the server reads the text from the documentation table of the module -
+function _docstring_text(model_type::Type)::String
+
+    table = Base.Docs.meta(parentmodule(model_type));
+    binding = Base.Docs.Binding(parentmodule(model_type), nameof(model_type));
+    if (haskey(table, binding) == false)
+        return "";
+    end
+
+    # a name holds one docstring for each signature that was documented. A type has one docstring -
+    text = "";
+    for (signature, docstring) ∈ table[binding].docs
+        text = text * join(docstring.text) * "\n";
+    end
+    return text;
+end
+
+# The lines of a docstring, with each paragraph and each list item on one line. The text of a docstring breaks a
+# long paragraph over several lines, and the server reads the path, the summary, and the description of a field
+# each from one line -
+function _docstring_lines(text::String)::Array{String,1}
+
+    lines = Array{String,1}();
+    for piece ∈ split(text, "\n")
+        line = String(strip(piece));
+
+        # a blank line, a heading, and a list item each start a new line. So does the text after a blank line
+        # or a heading. Any other text continues the line before it -
+        starts_new_line = false;
+        if (isempty(line) == true || startswith(line, "- ") == true || startswith(line, "#") == true)
+            starts_new_line = true;
+        elseif (isempty(lines) == true || isempty(lines[end]) == true || startswith(lines[end], "#") == true)
+            starts_new_line = true;
+        end
+
+        if (starts_new_line == true)
+            push!(lines, line);
+        else
+            lines[end] = lines[end] * " " * line;
+        end
+    end
+    return lines;
+end
+
 # The entry of one endpoint model: what the server tells a client about the endpoint, and what the server needs
 # to call it. The method and the path come from the first sentence of the docstring of the model, e.g.,
 # "Endpoint model for the Kalshi `GET /markets` endpoint.", the summary is the rest of that paragraph, and the
@@ -75,8 +121,7 @@ end
 function _endpoint_entry(model_type::Type)::Dict{String,Any}
 
     type_name = string(nameof(model_type));
-    text = string(Docs.doc(model_type)); # the docstring of the model, as Markdown text
-    lines = split(text, "\n");
+    lines = _docstring_lines(_docstring_text(model_type)); # the docstring of the model, one paragraph on each line
 
     # the path and the summary -
     path = "";
