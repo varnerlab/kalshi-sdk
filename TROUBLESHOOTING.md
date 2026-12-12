@@ -1055,6 +1055,85 @@ one page for each call, because the endpoint pages by page number and has no
 cursor. The documentation build warns that the Portfolio, Order endpoints, and
 Requests for quotes pages are over 100 KiB.
 
+### 5.15 The MCP server of 2026-12-11: an AI assistant calls the SDK
+
+**What changed.** The `kalshi-mcp/` folder holds a Model Context Protocol (MCP)
+server. An AI assistant, Claude Code or the Codex command-line tool, starts the
+server as a subprocess and calls its 26 tools to download market data, to read
+the account, to submit, cancel, amend, and decrease orders, and to move money
+between exchange instances. Kalshi has an MCP connector of its own, at
+`https://api.elections.kalshi.com/mcp`. That connector reads markets and the
+portfolio on the production exchange only: it places no orders, moves no money,
+and returns no bulk data, which is why this server exists.
+
+**Where the code is.** The server is a module, `KalshiMCP`, that is not a
+package: `kalshi-mcp/server.jl` includes it and runs with the environment of
+this repository. It has no dependency of its own. The setup is in
+`kalshi-mcp/README.md`.
+
+- `src/Server.jl` is the protocol: JSON-RPC over the standard input and output, one message on each line, with no MCP library. It answers `initialize` (protocol version 2025-06-18), `server/discover` (2026-07-28), `ping`, `tools/list`, and `tools/call`.
+- `src/Endpoints.jl` reads the endpoints from the SDK when the server starts: the exported subtypes of `AbstractKalshiEndpointModel`, their fields, and the description of each field from the docstring of the model. An endpoint model that is added to the SDK is offered by the server with no change to the server. The docstring of a new model must name its path in the sentence "Endpoint model for the Kalshi `GET /path` endpoint." and describe each field in its Fields list, or the server stops at startup with an error that names the model.
+- `src/Calls.jl` holds the two ways a tool calls Kalshi: `_read_table(...)` for a read and `_send_write(...)` for a write.
+- `src/catalog/` holds the tools, one file for each area.
+- The `read_endpoint` and `write_endpoint` tools reach every endpoint. The `read_endpoint` tool refuses an endpoint that writes, so a host that is allowed to call it without asking cannot change the account through it.
+
+**What the server reads from the SDK that the SDK does not export.**
+`KalshiSDK._http_method(...)`, `KalshiSDK._is_paginated(...)`, and
+`KalshiSDK._fixed_point_dollars(...)`. A test in `test/mcp.jl` calls each one,
+so a rename fails that test.
+
+**Rules the server follows, each with a test.**
+
+- The server signs requests, so `load_server_configuration(...)` refuses a `base_url` that is not `KALSHI_DEMO_BASE_URL` or `KALSHI_PRODUCTION_BASE_URL`. Apart from that check, the server does not treat the two exchanges differently.
+- The key id and the path of the private key are replaced by placeholders in every result and every error. A private key that `GenerateApiKey` returns is saved to a file with mode `600`, and the result holds the path of the file.
+- An order or a transfer gets its `client_order_id` or `client_transfer_id` before the request is sent. When the answer never arrives (a network failure, or a status of `500` or more), the tool returns an error that starts with `OUTCOME UNKNOWN` and names the identifier. A refusal of the exchange, a status from `400` to `499`, is an ordinary error.
+- An order tool returns the receipt of the exchange and, under `order`, a read of the order that the tool makes after the request. The reason is the order that was placed and canceled on the demo exchange on 2026-12-11, one YES contract at `0.01`: the answer to the new order held the order id and the counts and no status or price, the answer to the cancel held the order id and `reduced_by` only, and a read straight after the cancel still returned `resting`. The tool makes up to three reads, half a second apart: it reads again when the exchange answers `404 not_found`, and after a cancel it reads again while the order still reads as `resting`. A read that fails for any other reason is not repeated, and the result then says that the request was sent and that the order is not verified.
+- A long table comes back in blocks of at most `300` rows and at most `50000` characters of JSON. The `first_row` argument starts the next block, and the cursor of the next page of Kalshi comes with the last block of a page, so no row is skipped.
+
+**Two changes to the SDK.** The markets table has a new last column,
+`exchange_index`, the exchange instance a market trades on, because an order
+needs funds on that instance: on 2026-12-11 the demo exchange refused an order
+on a market with `exchange_index = 3` with `404 insufficient_shard_balance`,
+while the account held its mock funds on instance `0`. The
+`process_generic_response_dataframe` handler returns an empty table for a
+response that holds nothing but empty lists and a cursor, such as
+`{"settlements": [], "cursor": ""}`. Before, that response gave one row whose
+`settlements` cell was the text `[]`.
+
+**What went wrong on the way.**
+
+- `Pkg.test()` runs the tests with a load path that holds the test environment only. `import UUIDs` in the server failed there, because `UUIDs` is not a dependency of the package, and passed when `test/runtests.jl` was run directly. The server now makes its version 4 UUID from `rand(UInt128)` and `Base.UUID`. The test that starts `kalshi-mcp/server.jl` as a subprocess failed for the same reason: the subprocess inherited `JULIA_LOAD_PATH` and could not load `Pkg`. The test removes `JULIA_LOAD_PATH` and `JULIA_PROJECT` from the environment of the subprocess. Run the suite both ways before trusting it.
+- The first order that `submit_order` placed on the demo exchange came back with `verified = false`. The exchange accepted the order, and the read that the tool made straight after answered `404 not_found`; a read of the resting orders a moment later showed the order. The tool made one read after a new order at that time, and three after a cancel. The tool now reads again after a `404 not_found`, and the second order came back with `verified = true`. The offline tests could not show this delay, because the server on this machine that stands in for the exchange answers a read at once.
+- The tests of pull request 2 failed on Julia `1.13.5` and passed on Julia `1.10` and `1.12`: `MethodError: no method matching doc(::Type{...})`. The server read the docstring of each endpoint model with `Docs.doc(...)`. From Julia `1.13` on, that function has a method only when the `REPL` package is loaded, and neither the server nor `Pkg.test()` loads it. The `_docstring_text(...)` function in `kalshi-mcp/src/Endpoints.jl` now reads the text of the docstring from the documentation table of the module, `Base.Docs.meta(...)`, and the `_docstring_lines(...)` function puts each paragraph and each list item on one line. The path, the summary, and the field descriptions of the 147 endpoints are the same text as before. The automatic tests on GitHub run Julia `1.10` and the newest release, so a local run on one Julia version does not stand in for them.
+- `api(client, model)` for `MyKalshiGetEventEndpointModel` returns the markets of the event and not the event, because the generic handler returns the longest list of records in the response. The `get_event` tool reads the JSON of the response and returns both. The SDK still has no handler for the single event.
+
+**Verified.** The offline suite passes, 7269 of 7269, run directly and through
+`Pkg.test()` on Julia `1.12.7`, and through `Pkg.test()` on Julia `1.10.12` and
+`1.13.5`; 4498 of those tests are in `test/mcp.jl`. One test builds each of
+the 147 models from JSON arguments through `read_endpoint` or `write_endpoint`
+and checks the method, the path, and the body of the request against the model.
+Eleven guards were each broken on purpose, and a test failed for each one.
+`scripts/compile_check.jl` and the documentation build exit `0`. On the demo
+exchange, the server was started as a host starts it, and each of the 20 tools
+that do not write was called at least once. The key id and the path of the
+private key appeared nowhere in the output of the server. Two orders went
+through `submit_order` and `cancel_order` on the demo exchange, each a
+post-only buy of one YES contract at `0.01` on
+`KXESOCCERGAME-26DEC112026BRUKDORA-TIE`. Each order read as `resting` after the
+submit and as `canceled` after the cancel, and the balance stayed at `100.00`
+with no position.
+
+**Not verified.** Four tools that write have not been called against an
+exchange: `amend_order`, `decrease_order`, `transfer_between_instances`, and
+`write_endpoint` were called against a server on this machine only. The server
+has not been connected to Claude Code or to Codex in a live session. The
+sentence in the tool descriptions that a repeated `client_order_id` or
+`client_transfer_id` is taken once by the exchange follows the docstrings of
+the SDK and Kalshi's documentation, and is not confirmed by a response.
+
+**Not done.** The websocket stream and the recorder have no tool. A download
+keeps every page in memory until the CSV file is written.
+
 ---
 
 ## 6. Process rules that came out of all this
@@ -1117,6 +1196,13 @@ Requests for quotes pages are over 100 KiB.
   updating layer 6 for V2. The instruction to *keep* a guard that does not
   exist is the reason nobody has written one. Fix the note or write the guard,
   and prefer writing the guard.
+- **[open] The MCP server of §5.15 has not amended or decreased an order or
+  moved money on an exchange, and has not been used from Claude Code or
+  Codex.** The `submit_order` and `cancel_order` tools placed and canceled two
+  orders on the demo exchange. The other write tools are tested against a
+  server on this machine only. The check that settles them is a session on the
+  demo exchange: amend and decrease one resting order, and move a small amount
+  between two exchange instances.
 - **[open] The 45 write endpoints added in §5.14 have never been sent to an
   exchange.** They are checked against Kalshi's OpenAPI document and against a
   local server only. The check that settles each one is a request on the demo

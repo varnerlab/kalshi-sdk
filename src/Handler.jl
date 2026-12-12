@@ -47,6 +47,7 @@ function _markets_dataframe(records::Array{Any,1})::DataFrame
     open_interests = Array{Union{Missing,Float64},1}();
     open_times = Array{Union{Missing,DateTime},1}();
     close_times = Array{Union{Missing,DateTime},1}();
+    exchange_indexes = Array{Union{Missing,Int64},1}();
 
     # visit the markets one at a time -
     for market ∈ records
@@ -66,13 +67,18 @@ function _markets_dataframe(records::Array{Any,1})::DataFrame
         push!(open_interests, _count_from(market, "open_interest", "open_interest_fp"));
         push!(open_times, _as_datetime(_field(market, "open_time")));
         push!(close_times, _as_datetime(_field(market, "close_time")));
+
+        # the exchange instance the market trades on. An order on the market
+        # needs funds on this instance. A market that does not name its
+        # instance stays missing -
+        push!(exchange_indexes, _as_int(_field(market, "exchange_index")));
     end
 
     # put the columns into a table, and return it -
     return DataFrame(ticker = tickers, event_ticker = event_tickers, title = titles,
         status = statuses, yes_bid = yes_bids, yes_ask = yes_asks, last_price = last_prices,
         volume = volumes, open_interest = open_interests, open_time = open_times,
-        close_time = close_times);
+        close_time = close_times, exchange_index = exchange_indexes);
 end
 
 """
@@ -330,6 +336,34 @@ _default_handler(m::Type{MyKalshiGetFCMFillsEndpointModel}, r::String) =
 _default_handler(m::Type{MyKalshiGetFCMPositionsEndpointModel}, r::String) =
     process_positions_response_dataframe(m, r);
 
+"""
+    _holds_only_empty_lists(payload::Dict) -> Bool
+
+Whether a response holds at least one empty list, and nothing beside its empty
+lists but a pagination cursor under `"cursor"` or `"next_cursor"`. A list
+endpoint with nothing to return sends such a response, e.g.
+`{"settlements": [], "cursor": ""}`.
+"""
+function _holds_only_empty_lists(payload::Dict)::Bool
+
+    empty_lists = 0;
+    for (key, value) ∈ payload
+
+        # the cursor of a list endpoint is not data -
+        if (key == "cursor" || key == "next_cursor")
+            continue;
+        end
+
+        # any value that is not an empty list is data -
+        if (isa(value, Vector) == false || isempty(value) == false)
+            return false;
+        end
+        empty_lists = empty_lists + 1;
+    end
+
+    return (empty_lists > 0);
+end
+
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
 
 # --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
@@ -561,8 +595,11 @@ same records.
 ### Returns
 - `DataFrame`: one row per market. The columns are `ticker`, `event_ticker`,
   `title`, `status`, `yes_bid`, `yes_ask`, `last_price`, `volume`,
-  `open_interest`, `open_time`, and `close_time`. The price columns are in
-  dollars and the time columns are `DateTime` values in UTC.
+  `open_interest`, `open_time`, `close_time`, and `exchange_index`. The price
+  columns are in dollars and the time columns are `DateTime` values in UTC. The
+  `exchange_index` column is the number of the exchange instance the market
+  trades on: an order on the market needs funds on that instance, and
+  `MyKalshiGetSubaccountBalancesEndpointModel` returns the balance on each instance.
 """
 function process_markets_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
@@ -869,6 +906,8 @@ the response is discarded.
 
 A list of plain values, such as a list of tags, holds no records. A response
 with no list of records is read as one record, and gives a table of one row.
+A response that holds nothing but empty lists and a cursor, such as
+`{"settlements": [], "cursor": ""}`, gives a table with no rows and no columns.
 
 This is the fallback of [`api`](@ref), and the handler to read an endpoint with
 while you are working out what it sends. When you know which fields you want,
@@ -880,7 +919,7 @@ they document what the endpoint gives you.
 - `response::String`: the JSON response body.
 
 ### Returns
-- `DataFrame`: one row per record of the longest list of records in the response, or a table of one row when the response holds no such list. A key that a record lacks is `missing` in the row of that record.
+- `DataFrame`: one row per record of the longest list of records in the response, a table of one row when the response holds no such list, or an empty table when the response holds nothing but empty lists and a cursor. A key that a record lacks is `missing` in the row of that record.
 """
 function process_generic_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
@@ -910,6 +949,13 @@ function process_generic_response_dataframe(model::Type{T},
         if (length(candidate) > length(records))
             records = candidate;
         end
+    end
+
+    # no list of records, and nothing in the response but empty lists and a
+    # cursor? then the list endpoint has nothing to return, e.g. the settlements
+    # of an account that has none, and the table has no rows -
+    if (isempty(records) == true && _holds_only_empty_lists(response_dict) == true)
+        return DataFrame();
     end
 
     # no list of records? then the response itself is the one record -

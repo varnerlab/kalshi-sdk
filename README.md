@@ -208,6 +208,16 @@ honest.
 The setting `update_interval_ms = 0` sends every change; `100` or `1000` conflates. Across
 hundreds of markets, conflate.
 
+## AI assistant
+
+The `kalshi-mcp/` folder holds a Model Context Protocol (MCP) server that connects an AI
+assistant, Claude Code or the Codex command-line tool, to your Kalshi account through this
+package. With the server connected, you ask the assistant in plain English to download
+market data, to read your account, to place and cancel orders, and to move money between
+exchange instances. The server offers 26 tools, and two of them, `read_endpoint` and
+`write_endpoint`, reach all 147 operations. See [kalshi-mcp/README.md](kalshi-mcp/README.md)
+for the setup.
+
 ## Conventions
 
 - Private helpers come first in every file and their names begin with `_`.
@@ -226,6 +236,7 @@ src/
   Network.jl     api(...), the signing, the HTTP calls
   Trading.jl     submit, amend, decrease, cancel, cancelall
   Streaming.jl   the websocket stream
+kalshi-mcp/      the MCP server for an AI assistant; see kalshi-mcp/README.md
 docs/            the Documenter site
 scripts/
   smoke.jl             a twelve rung diagnostic ladder
@@ -233,6 +244,7 @@ scripts/
 test/
   runtests.jl    offline; no network calls
   operations.jl  the 147 operations of the Kalshi API, one row for each model
+  mcp.jl         the tests of the MCP server, against servers on this machine
   fixtures.jl    runs the handlers against captured responses
 ```
 

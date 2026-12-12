@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "kalshi": {
+      "command": "julia",
+      "args": ["--startup-file=no", "--project=.", "kalshi-mcp/server.jl"],
+      "env": {
+        "KALSHI_CONFIGURATION": "${KALSHI_CONFIGURATION:-}",
+        "KALSHI_SECTION": "${KALSHI_SECTION:-}"
+      }
+    }
+  }
+}
