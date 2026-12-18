@@ -4,6 +4,8 @@ A Julia client for the trading and market data API of [Kalshi](https://kalshi.co
 built on the architecture of [Alpaca.jl](https://github.com/varnerlab/alpaca-markets-sdk):
 a client object, one model type per endpoint under a type hierarchy, `api(client, model)`
 returning a `DataFrame`, trading verbs, and a websocket stream.
+KalshiSDK.jl is an unofficial package. Kalshi did not write it, and does not endorse or
+support it.
 
 Documentation: see `docs/` — build it with the instructions at the bottom of this file.
 
