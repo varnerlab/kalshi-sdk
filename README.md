@@ -7,7 +7,8 @@ returning a `DataFrame`, trading verbs, and a websocket stream.
 KalshiSDK.jl is an unofficial package. Kalshi did not write it, and does not endorse or
 support it.
 
-Documentation: see `docs/` — build it with the instructions at the bottom of this file.
+The documentation is published at [varnerlab.org/kalshi-sdk](https://varnerlab.org/kalshi-sdk/dev/).
+The Documentation section at the end of this file explains how to build it locally.
 
 ## Install
 
